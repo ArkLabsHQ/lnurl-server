@@ -44,7 +44,6 @@ jobs:
           sudo udevadm trigger --name-match=kvm
           sudo modprobe vsock_loopback
           ls -l /dev/kvm /dev/vsock
-          cat /sys/devices/system/clocksource/clocksource0/current_clocksource
       - name: The Compose copy matches the pinned enclave revision
         run: |
           src=$(nix flake archive --json --no-update-lock-file | jq -r .inputs.enclave.path)

@@ -27,7 +27,6 @@ project=lnurl-enclave-rehearsal
 mkdir -p "$out" "$work/deploy" "$work/nix"
 cp -r "$repo/deploy/enclave" "$work/deploy/"
 cp "$repo/nix/enclave-profile.json" "$work/nix/"
-clock=$(cat /sys/devices/system/clocksource/clocksource0/current_clocksource 2>/dev/null || echo unknown)
 
 step() { echo "== $*"; }
 fail() {
@@ -51,17 +50,14 @@ teardown() {
   echo "logs and status in $out"
 }
 
-# Ordered, so a wait names its cause instead of timing out: (1) no PTP device, (2) exited,
-# (3) the runtime failed, (4) the application died, (5) readiness refused, (6) timeout.
+# Ordered, so a wait names its cause instead of timing out: (1) exited, (2) the runtime
+# failed, (3) the application died, (4) readiness refused, (5) timeout.
 classify() {
   local service=$1 host=$2 id state console info health
   id=$(container "$service")
   [ -n "$id" ] || fail "$service has no container"
   state=$(docker inspect -f '{{.State.Status}} {{.RestartCount}}' "$id")
   console=$(compose logs --no-color "$service" 2>&1)
-  if grep -q 'open /dev/ptp0' <<<"$console"; then
-    fail "the runner's clocksource gave the enclave no PTP device — clocksource is $clock"
-  fi
   [ "$state" = "running 0" ] || fail "$service exited or restarted ($state); console tail:
 $(tail -n 40 <<<"$console")"
   info=$(in_stack "https://$host:8443/enclave/v1/info" | head -n 1)
@@ -114,12 +110,6 @@ reply=$(echo vsock-ok | docker run --rm -i --device /dev/vsock --security-opt se
   "$HOST_IMAGE" socat -t 2 - VSOCK-CONNECT:1:9911 2>&1 || true)
 docker rm -f "$project-vsock-probe" >/dev/null
 [ "$reply" = vsock-ok ] || fail "AF_VSOCK does not work inside a container (seccomp=unconfined): $reply"
-case $clock in
-  tsc) echo "clocksource tsc: known good" ;;
-  hyperv_clocksource_tsc_page) echo "clocksource $clock: expected to work" ;;
-  kvm-clock) echo "clocksource kvm-clock: known bad, expect 'open /dev/ptp0'" ;;
-  *) echo "clocksource $clock: untested" ;;
-esac
 
 trap teardown EXIT
 sed -i -e "s|^HOST_IMAGE=.*|HOST_IMAGE=$HOST_IMAGE|" \

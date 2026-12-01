@@ -14,13 +14,12 @@ It is not the Docker deployment in [`operations.md`](operations.md), and it does
 
 ## Host requirements
 
-Check every item before the first deploy. `scripts/enclave-rehearsal.sh` refuses a host that fails one of the first four, naming it, and prints the fifth with its verdict.
+Check every item before the first deploy. `scripts/enclave-rehearsal.sh` refuses a host that fails one of the first four, naming it.
 
 - x86_64.
-- `/dev/kvm` present and writable by Docker.
+- `/dev/kvm` present and writable by Docker. A slot refuses to start without it. The host's clocksource does not matter. Software emulation exists in the enclave repository for a short trial only: its boots hang about half the time and its clock drifts until upgrades fail (`nix/qemu/README.md` there, "Without KVM").
 - `vsock_loopback` loaded now (`modprobe vsock_loopback`) and at boot (`vsock_loopback` in `/etc/modules-load.d/vsock.conf`), and `/dev/vsock` present.
 - AF_VSOCK usable from a container, which needs `seccomp=unconfined` on the services that use it.
-- A TSC-based clocksource (`cat /sys/devices/system/clocksource/clocksource0/current_clocksource`). `tsc` is known good, `hyperv_clocksource_tsc_page` is expected to work, `kvm-clock` is known bad: the enclave then fails its boot with `open /dev/ptp0`.
 - A native Docker engine. **Docker Desktop does not work**: it refuses AF_VSOCK even in a privileged container.
 - Memory for two enclaves of 2048 MiB each, the emulator and Docker.
 - One stack per host. CIDs and vsock ports are kernel-global, so a second stack on the same kernel collides with the first.
@@ -33,7 +32,7 @@ Everything in `nix/` is measured into PCR0. Everything in `deploy/enclave/` is n
 | Source | Holds |
 |---|---|
 | `nix/enclave-profile.json` | The application's environment: hostname, `DB_PATH`, `ARK_SERVER_URL`, `OFFLINE_EMULATOR_URL`, `TRUST_PROXY`, rate and session limits, `SHUTDOWN_TIMEOUT_MS`, `NODE_EXTRA_CA_CERTS`, and the runtime's `ENCLAVE_*` settings. |
-| `enclave.lib.qemuEifEnv` | Dev mode, the skipped COSE verification, a 60 s migration cooldown, the region and every `AWS_ENDPOINT_URL_*` pointing at the emulator at `10.123.0.10`. |
+| `enclave.lib.qemuEifEnv` | Dev mode, the skipped COSE verification, no clock sync, a 60 s migration cooldown, the region and every `AWS_ENDPOINT_URL_*` pointing at the emulator at `10.123.0.10`. |
 | `deploy/enclave/lineage` | `ENCLAVE_PREVIOUS_PCR0`: `genesis`, or the PCR0 of the image this one replaces. |
 | `deploy/enclave/params/env/<NAME>` | SSM overrides, one file per parameter, written by the `provision` service. Empty by default. Never put a secret here. |
 
@@ -152,7 +151,6 @@ Booting the original genesis image instead works only while no successor has shi
 In the order things fail:
 
 - **A service exits at start, naming a requirement.** `/dev/kvm`, `/dev/vsock` or AF_VSOCK is missing: go back to the host requirements. `vsock-host` with `Address already in use` means another stack serves this kernel.
-- **`open /dev/ptp0` in the slot's console.** The host's clocksource gave the enclave no PTP device. Check the clocksource.
 - **`/enclave/v1/info` reports `failed`.** Its `error` says why.
 - **`the application exited; stopping the slot so it restarts`.** The runtime reported `upstream_exited` and the slot exits so Docker restarts it. The application's last lines are just above in the console. A failed boot probe of `ARK_SERVER_URL` or `OFFLINE_EMULATOR_URL` is the usual cause, since both are hard boot dependencies, and it turns into a restart loop until mutinynet answers.
 - **`/readyz` answers 503.** Its body names the failing component.

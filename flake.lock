@@ -45,17 +45,17 @@
         "previous-release": "previous-release"
       },
       "locked": {
-        "lastModified": 1796130548,
-        "narHash": "sha256-g1TXNLEHEOcH4BW9UvylYBqGH4HWgtWFqeDFABqRl6A=",
+        "lastModified": 1796143917,
+        "narHash": "sha256-nWlR5RmKB/9Ofe+EPJaFh4bVJ1Qwh79hB1lzbNuyRVk=",
         "owner": "ArkLabsHQ",
         "repo": "enclave",
-        "rev": "8919bad8ed57ee9c24368ec7c62f2f0786979d19",
+        "rev": "eee858f86d72fb0f9a65c1039c8d70fb52c626ca",
         "type": "github"
       },
       "original": {
         "owner": "ArkLabsHQ",
         "repo": "enclave",
-        "rev": "8919bad8ed57ee9c24368ec7c62f2f0786979d19",
+        "rev": "eee858f86d72fb0f9a65c1039c8d70fb52c626ca",
         "type": "github"
       }
     },

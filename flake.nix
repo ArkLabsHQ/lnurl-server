@@ -1,7 +1,7 @@
 {
   description = "LNURL server packaged for AWS Nitro Enclaves";
 
-  inputs.enclave.url = "github:ArkLabsHQ/enclave/8919bad8ed57ee9c24368ec7c62f2f0786979d19";
+  inputs.enclave.url = "github:ArkLabsHQ/enclave/eee858f86d72fb0f9a65c1039c8d70fb52c626ca";
   inputs.nixpkgs.follows = "enclave/nixpkgs";
 
   outputs = { self, nixpkgs, enclave }:
