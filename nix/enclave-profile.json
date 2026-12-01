@@ -1,0 +1,22 @@
+{
+  "ENCLAVE_NAMESPACE": "arkade/qemu/mutinynet",
+  "ENCLAVE_APP_NAME": "lnurl",
+  "ENCLAVE_FQDN": "lnurl-enclave.mutinynet.arkade.sh",
+  "ENCLAVE_UPSTREAM": "h1",
+  "ENCLAVE_APP_PORT": "7074",
+  "ENCLAVE_OTEL_ENDPOINT_ENV": "LNURL_OTEL_ENDPOINT",
+  "ENCLAVE_OTEL_TOKEN_ENV": "LNURL_OTEL_TOKEN",
+  "ENCLAVE_SECRETS_CONFIG": "[{\"name\":\"lnurl-token-encryption-key\",\"env_var\":\"TOKEN_ENCRYPTION_KEY\"}]",
+  "BASE_URL": "https://lnurl-enclave.mutinynet.arkade.sh",
+  "BOOTSTRAP_DOMAIN": "lnurl-enclave.mutinynet.arkade.sh",
+  "DB_PATH": "/var/lnurl.sqlite",
+  "ARK_SERVER_URL": "https://mutinynet.arkade.sh",
+  "OFFLINE_EMULATOR_URL": "https://emulator.mutinynet.arkade.sh",
+  "TRUST_PROXY": "1",
+  "MAX_SESSIONS": "5000",
+  "MAX_SESSIONS_PER_IP": "5000",
+  "REGISTRATION_RATE_LIMIT": "120",
+  "CALLBACK_RATE_LIMIT_PER_MINUTE": "600",
+  "SHUTDOWN_TIMEOUT_MS": "8000",
+  "NODE_EXTRA_CA_CERTS": "/etc/ssl/certs/ca-bundle.crt"
+}

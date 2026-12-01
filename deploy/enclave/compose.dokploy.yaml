@@ -1,0 +1,36 @@
+# Dokploy override for compose.yaml; see docs/enclave-qemu.md. PUBLIC_HOST and ATTEST_HOST come from the panel or slots.env.
+networks:
+  dokploy-network:
+    external: true
+
+services:
+  # Plain HTTP for Traefik, which terminates the public hostname; the enclave's certificate is not checked.
+  edge:
+    image: ${HOST_IMAGE:?set HOST_IMAGE}
+    command: [socat, "TCP-LISTEN:8080,fork,reuseaddr", "OPENSSL:${ACTIVE_SLOT:?set ACTIVE_SLOT}:8443,verify=0"]
+    networks: [enclave, dokploy-network]
+    restart: unless-stopped
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=dokploy-network
+      - traefik.http.routers.lnurl-enclave-web.rule=Host(`${PUBLIC_HOST:?set PUBLIC_HOST}`)
+      - traefik.http.routers.lnurl-enclave-web.entrypoints=web
+      - traefik.http.routers.lnurl-enclave-web.middlewares=lnurl-enclave-https
+      - traefik.http.middlewares.lnurl-enclave-https.redirectscheme.scheme=https
+      - traefik.http.middlewares.lnurl-enclave-https.redirectscheme.permanent=true
+      - traefik.http.routers.lnurl-enclave-websecure.rule=Host(`${PUBLIC_HOST}`)
+      - traefik.http.routers.lnurl-enclave-websecure.entrypoints=websecure
+      - traefik.http.routers.lnurl-enclave-websecure.tls.certresolver=letsencrypt
+      - traefik.http.routers.lnurl-enclave-websecure.service=lnurl-enclave-web
+      - traefik.http.services.lnurl-enclave-web.loadbalancer.server.port=8080
+
+  router:
+    ports: !reset []
+    networks: [enclave, dokploy-network]
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=dokploy-network
+      - traefik.tcp.routers.lnurl-enclave-attest.rule=HostSNI(`${ATTEST_HOST:?set ATTEST_HOST}`)
+      - traefik.tcp.routers.lnurl-enclave-attest.entrypoints=websecure
+      - traefik.tcp.routers.lnurl-enclave-attest.tls.passthrough=true
+      - traefik.tcp.services.lnurl-enclave-attest.loadbalancer.server.port=8443
