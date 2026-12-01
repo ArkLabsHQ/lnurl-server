@@ -17,7 +17,7 @@ It is not the Docker deployment in [`operations.md`](operations.md), and it does
 Check every item before the first deploy. `scripts/enclave-rehearsal.sh` refuses a host that fails one of the first four, naming it.
 
 - x86_64.
-- `/dev/kvm` present and writable by Docker. A slot refuses to start without it. The host's clocksource does not matter. Software emulation exists in the enclave repository for a short trial only: its boots hang about half the time and its clock drifts until upgrades fail (`nix/qemu/README.md` there, "Without KVM").
+- `/dev/kvm` present and writable by Docker. A slot refuses to start without it. No particular host clocksource should be needed; that has only been run on hosts whose clocksource is `tsc`. Software emulation exists in the enclave repository for a short trial only: its boots hang about half the time and its clock drifts until upgrades fail (`nix/qemu/README.md` there, "Without KVM").
 - `vsock_loopback` loaded now (`modprobe vsock_loopback`) and at boot (`vsock_loopback` in `/etc/modules-load.d/vsock.conf`), and `/dev/vsock` present.
 - AF_VSOCK usable from a container, which needs `seccomp=unconfined` on the services that use it.
 - A native Docker engine. **Docker Desktop does not work**: it refuses AF_VSOCK even in a privileged container.
