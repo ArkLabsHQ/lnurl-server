@@ -11,6 +11,7 @@ import type { Logger } from "../logger.js";
 import type { ServerRailCaps } from "../rails.js";
 import type { QuoteProvider } from "../quote-provider.js";
 import type { CovenantDestinationProvider } from "../covenant/destination.js";
+import type { OnchainDeposits } from "../covenant/onchain-deposit.js";
 import type { RuntimeSettings } from "../services/settings.js";
 import type { LnurlServiceConfig } from "../types/index.js";
 import type { FixedFloatDeps } from "../rails/fixedfloat/provider.js";
@@ -29,6 +30,8 @@ export interface ServerDeps {
   /** When set, the arkade rail hands out a per-payment covenant address instead of the
    *  user's static one, so concurrent payments are told apart by script. */
   covenantDestinations?: CovenantDestinationProvider;
+  /** When set, the onchain rail hands out a per-payment deposit the executor boards into a covenant destination. */
+  onchainDeposits?: OnchainDeposits;
   /** When set, enables LUD-XX unit-denominated quotes (advertises `units`, quotes callbacks). */
   quoteProvider?: QuoteProvider;
   /** Solver discovery snapshot (when wired): the offline-swap rail reads readiness per request instead of blocking startup. */
@@ -58,7 +61,7 @@ export interface ServerDeps {
 
 /** What every public router shares, resolved once by `createServer`. */
 export interface ServerContext extends Pick<ServerDeps,
-  "addressService" | "registrationLimiter" | "offlineSwapCreator" | "offlineSwaps" | "covenantDestinations" | "quoteProvider" | "onDestinationIssued" | "fixedFloat"
+  "addressService" | "registrationLimiter" | "offlineSwapCreator" | "offlineSwaps" | "covenantDestinations" | "onchainDeposits" | "quoteProvider" | "onDestinationIssued" | "fixedFloat"
 > {
   config: LnurlServiceConfig;
   /** Absent in library mode: no DB, so no Lightning addresses. */
