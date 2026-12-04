@@ -177,6 +177,21 @@ describe("loadConfig", () => {
     expect(() => loadConfig({ ...base, ARK_SERVER_URL: "ark.example" })).toThrow(/ARK_SERVER_URL/);
   });
 
+  it("boards onchain deposits only into covenant destinations, and only above dust", () => {
+    const covenant = {
+      ...base, DB_PATH: "/data/x.db", ALLOW_INSECURE_TOKEN_STORAGE: "1", ARK_SERVER_URL: "https://ark.example",
+      OFFLINE_COVENANT_DESTINATIONS: "true", OFFLINE_EMULATOR_URL: "https://emulator.example",
+    };
+    const on = loadConfig({ ...covenant, ONCHAIN_EXECUTOR_URL: "https://executor.example" });
+    expect(on).toMatchObject({ onchainExecutorUrl: "https://executor.example", onchainBoardingMaxFeeSats: 500 });
+    expect(loadConfig(covenant).onchainExecutorUrl).toBeUndefined();
+    expect(() => loadConfig({ ...base, ONCHAIN_EXECUTOR_URL: "https://executor.example" })).toThrow(/OFFLINE_COVENANT_DESTINATIONS/);
+    expect(() => loadConfig({ ...covenant, ONCHAIN_EXECUTOR_URL: "executor.example" })).toThrow(/ONCHAIN_EXECUTOR_URL/);
+    expect(() => loadConfig({
+      ...covenant, ONCHAIN_EXECUTOR_URL: "https://executor.example", ONCHAIN_MIN_SENDABLE_SATS: "830", ONCHAIN_BOARDING_MAX_FEE_SATS: "501",
+    })).toThrow(/dust/);
+  });
+
   it("reads the covenant-destination flag, and refuses a config nothing could sweep", () => {
     const withUrls = { ...base, ARK_SERVER_URL: "https://ark.example" };
     const on = loadConfig({

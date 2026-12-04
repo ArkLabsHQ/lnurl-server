@@ -45,6 +45,16 @@ describe.each(stores)("%s payout references", (_name, make) => {
     expect(s.get("aa")).toMatchObject({ payoutReference: "claim-tx" });
   });
 
+  it("keeps an onchain deposit's terms and hands the watcher its boarding allowance", () => {
+    const s = make();
+    const onchainDeposit = { templateId: "t", owner: "02aa", boardingExitDelay: 4195485, program: "cc", maxFee: 500, operatorPubkey: "11", emulatorPubkey: "0222" };
+    s.create({ paymentHash: "d1", pr: "", sessionId: "s", paymentOption: "onchain", paymentDestination: "tb1pdeposit", amountMsat: 50_000_000, covenantScript: "5120cc", onchainDeposit });
+    s.create({ paymentHash: "d2", pr: "", sessionId: "s", paymentOption: "arkade", paymentDestination: "ark1x", amountMsat: 1000, covenantScript: "5120dd" });
+    expect(s.get("d1")?.onchainDeposit).toEqual(onchainDeposit);
+    expect(s.pendingByCovenantScript("5120cc")?.feeAllowanceMsat).toBe(500_000);
+    expect(s.pendingByCovenantScript("5120dd")?.feeAllowanceMsat).toBeUndefined();
+  });
+
   it("finds a covenant record after it has settled, which the pending lookup cannot", () => {
     const s = make();
     s.create({ paymentHash: "v4", pr: "", sessionId: "s", paymentOption: "arkade", paymentDestination: "ark1x", amountMsat: 1000, covenantScript: "0014feed" });
