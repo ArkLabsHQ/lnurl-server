@@ -51,14 +51,10 @@ export const ESPLORA_URL = process.env.E2E_ESPLORA_URL ?? `http://localhost:${ES
 /** The solver's throwaway regtest mnemonic — arkade-regtest's fixed, public, never-real-funds value. */
 export const SOLVER_MNEMONIC = "planet travel grab found idle ripple acoustic hero normal mixed rich lamp";
 
-/** Only used when E2E_INTENT_SOLVER_IMAGE names a local build; the published
- *  image is what the stack runs by default. */
-export const INTENT_SOLVER_COMMIT = "4daa6c9bc3765282d51f67a871d037583f09368d";
-// Published, not built from INTENT_SOLVER_COMMIT: that commit predates the
-// Lightning-send refund timing (arkade-os/intent-solver#142, #143), so its send
-// quotes omit `profile.refund_without_receiver_delay` and every send is refused
-// client-side. Matches the pin in arkade-regtest's .env.defaults.
-const INTENT_SOLVER_IMAGE = process.env.E2E_INTENT_SOLVER_IMAGE ?? "ghcr.io/arkade-os/intent-solver:0.3.2";
+/** Built from source: swap 0.1.20+ sends need a solver serving `unified-htlc-v1`
+ *  (intent-solver#441, #457), and no published image has it yet (0.7.1 is the newest). */
+export const INTENT_SOLVER_COMMIT = "bf6bde4f964fbad11b0a4071cad08ade45c5f607";
+const INTENT_SOLVER_IMAGE = process.env.E2E_INTENT_SOLVER_IMAGE ?? "intent-solver:bf6bde4";
 const INTENT_SOLVER_REPO = "https://github.com/arkade-os/intent-solver";
 const BUILD_CACHE = join(HERE, "..", "..", "..", ".e2e-cache");
 
