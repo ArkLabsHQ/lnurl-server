@@ -249,7 +249,7 @@ export async function ensureStack(log: (s: string) => void = console.log): Promi
   await nudgeChainIfStale();
   if (await stackIsUp()) {
     if (await arkTimelocksMatch()) {
-      await applySolverOverlay();
+      await syncSolverImage();
       log("regtest stack already healthy; reusing it");
       await waitForLnChannel();
       return;
@@ -277,8 +277,6 @@ export async function ensureStack(log: (s: string) => void = console.log): Promi
     5000,
   );
   if (!(await arkTimelocksMatch())) throw new Error("arkd did not apply the required regtest timelocks");
-  // The overlay exposes the solver's admin console for the failure dump.
-  await applySolverOverlay();
   // The LN channel between the payer and the solver's node must be usable before any
   // HTLC routes; stackIsUp answers before the stack's lightning setup finishes opening it.
   await waitForLnChannel();
@@ -351,8 +349,6 @@ export async function nodeSqliteStorage(path: string) {
   };
 }
 
-const E2E_OVERLAY = join(HERE, "..", "compose.e2e.yml");
-
 const compose = (args: string[], profile = "intent-solver") =>
   run(
     "docker",
@@ -360,7 +356,6 @@ const compose = (args: string[], profile = "intent-solver") =>
       "compose",
       "-f", join(REGTEST_DIR, "docker", "compose.base.yml"),
       "-f", join(REGTEST_DIR, "docker", "compose.ark.yml"),
-      "-f", E2E_OVERLAY,
       "--profile", profile,
       ...args,
     ],
@@ -387,14 +382,14 @@ async function waitForLnChannel(): Promise<void> {
   }
 }
 
-/** Recreate intent-solver with the e2e overlay applied (carries the admin console settings). */
-export async function applySolverOverlay(): Promise<void> {
+/** A reused stack keeps the solver it started with; recreate it when the pinned image moved. */
+async function syncSolverImage(): Promise<void> {
   const imageId = (await run("docker", ["image", "inspect", INTENT_SOLVER_IMAGE, "--format", "{{.Id}}"])).stdout.trim();
-  const current = await run("docker", ["inspect", "intent-solver", "--format", "{{.Image}} {{json .Config.Env}}"]).then(
-    (r) => r.stdout,
+  const running = await run("docker", ["inspect", "intent-solver", "--format", "{{.Image}}"]).then(
+    (r) => r.stdout.trim(),
     () => "",
   );
-  if (current.includes(imageId) && current.includes("ADMIN_PORT=")) return; // already applied
+  if (running === imageId) return;
   await compose(["up", "-d", "--force-recreate", "--no-deps", "intent-solver"]);
   await pollUntil("intent-solver", () => httpOk(`${SOLVER_HTTP_TEST_URL}/healthz`), 180_000);
 }
