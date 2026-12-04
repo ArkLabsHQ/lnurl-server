@@ -15,20 +15,21 @@
   },
   "dependencies": {
     "@arkade-os/lnurl-client": "workspace:*",
-    "@arkade-os/sdk": "0.5.0-rc.25",
-    "@arkade-os/solver-discovery": "0.3.0",
-    "@arkade-os/swap": "0.1.0-rc.28",
+    "@arkade-os/sdk": "0.5.20",
+    "@arkade-os/solver-discovery": "0.4.0",
+    "@arkade-os/swap": "0.1.22",
     "@scure/base": "^2.4.0",
     "@scure/bip39": "^2.4.0",
     "qrcode": "^1.5.4",
-    "react": "^19.3.0",
-    "react-dom": "^19.3.0"
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@types/node": "^26.6.2",
     "@types/qrcode": "^1.5.6",
-    "@types/react": "^19.3.0",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.1.1",
-    "vite": "^8.3.0"
+    "@vitejs/plugin-react": "^6.3.1",
+    "vite": "^8.4.1"
   }
 }

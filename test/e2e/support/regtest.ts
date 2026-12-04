@@ -51,16 +51,14 @@ export const ESPLORA_URL = process.env.E2E_ESPLORA_URL ?? `http://localhost:${ES
 /** The solver's throwaway regtest mnemonic — arkade-regtest's fixed, public, never-real-funds value. */
 export const SOLVER_MNEMONIC = "planet travel grab found idle ripple acoustic hero normal mixed rich lamp";
 
-/** Only used when E2E_INTENT_SOLVER_IMAGE names a local build; the published
- *  image is what the stack runs by default. */
-export const INTENT_SOLVER_COMMIT = "4daa6c9bc3765282d51f67a871d037583f09368d";
-// Published, not built from INTENT_SOLVER_COMMIT: that commit predates the
-// Lightning-send refund timing (arkade-os/intent-solver#142, #143), so its send
-// quotes omit `profile.refund_without_receiver_delay` and every send is refused
-// client-side. Matches the pin in arkade-regtest's .env.defaults.
-const INTENT_SOLVER_IMAGE = process.env.E2E_INTENT_SOLVER_IMAGE ?? "ghcr.io/arkade-os/intent-solver:0.3.2";
+/** Built from source: swap 0.1.20+ sends need a solver serving `unified-htlc-v1`
+ *  (intent-solver#441, #457), and no published image has it yet (0.7.1 is the newest). */
+export const INTENT_SOLVER_COMMIT = "bf6bde4f964fbad11b0a4071cad08ade45c5f607";
+const INTENT_SOLVER_IMAGE = process.env.E2E_INTENT_SOLVER_IMAGE ?? "intent-solver:bf6bde4";
 const INTENT_SOLVER_REPO = "https://github.com/arkade-os/intent-solver";
 const BUILD_CACHE = join(HERE, "..", "..", "..", ".e2e-cache");
+/** The solver withholds `unified-htlc-v1` from an arkd below 0.9.27; arkade-regtest still ships 0.9.25. */
+const ARKD_VERSION = "v0.9.27";
 
 const STACK_ENV = {
   ...process.env,
@@ -70,6 +68,9 @@ const STACK_ENV = {
   ARKD_PUBLIC_UNILATERAL_EXIT_DELAY: "512",
   ARKD_BOARDING_EXIT_DELAY: "2048",
   ARKD_CHECKPOINT_EXIT_DELAY: "1536",
+  ARKD_IMAGE: `ghcr.io/arkade-os/arkd:${ARKD_VERSION}`,
+  ARKD_WALLET_IMAGE: `ghcr.io/arkade-os/arkd-wallet:${ARKD_VERSION}`,
+  ARKD_SIGNER_IMAGE: `ghcr.io/arkade-os/arkd-signer:${ARKD_VERSION}`,
   INTENT_SOLVER_IMAGE,
   INTENT_SOLVER_MNEMONIC: SOLVER_MNEMONIC, // the compose file interpolates it, and .env.defaults is regtest.mjs-only
   AUTOMINE_INTERVAL: "0", // deterministic: mine only explicitly
@@ -130,6 +131,11 @@ export async function stackIsUp(): Promise<boolean> {
     })(),
   ]);
   return checks.every(Boolean);
+}
+
+async function arkdImageMatches(): Promise<boolean> {
+  const { stdout } = await run("docker", ["inspect", "arkd", "--format", "{{.Config.Image}}"]).catch(() => ({ stdout: "" }));
+  return stdout.trim() === STACK_ENV.ARKD_IMAGE;
 }
 
 /** A timelock unit change invalidates existing VTXO scripts, so an old test
@@ -252,13 +258,13 @@ export async function ensureStack(log: (s: string) => void = console.log): Promi
   await ensureIntentSolverImage(log);
   await nudgeChainIfStale();
   if (await stackIsUp()) {
-    if (await arkTimelocksMatch()) {
-      await applySolverOverlay();
+    if ((await arkTimelocksMatch()) && (await arkdImageMatches())) {
+      await syncSolverImage();
       log("regtest stack already healthy; reusing it");
       await waitForLnChannel();
       return;
     }
-    log("regtest timelocks changed; rebuilding the test-owned stack and volumes...");
+    log("regtest arkd timelocks or image changed; rebuilding the test-owned stack and volumes...");
     await run("node", ["regtest.mjs", "clean"], { cwd: REGTEST_DIR, env: STACK_ENV, timeout: 300_000 });
   }
   await assertPortsAvailable();
@@ -281,8 +287,6 @@ export async function ensureStack(log: (s: string) => void = console.log): Promi
     5000,
   );
   if (!(await arkTimelocksMatch())) throw new Error("arkd did not apply the required regtest timelocks");
-  // The overlay exposes the solver's admin console for the failure dump.
-  await applySolverOverlay();
   // The LN channel between the payer and the solver's node must be usable before any
   // HTLC routes; stackIsUp answers before the stack's lightning setup finishes opening it.
   await waitForLnChannel();
@@ -355,8 +359,6 @@ export async function nodeSqliteStorage(path: string) {
   };
 }
 
-const E2E_OVERLAY = join(HERE, "..", "compose.e2e.yml");
-
 const compose = (args: string[], profile = "intent-solver") =>
   run(
     "docker",
@@ -364,7 +366,6 @@ const compose = (args: string[], profile = "intent-solver") =>
       "compose",
       "-f", join(REGTEST_DIR, "docker", "compose.base.yml"),
       "-f", join(REGTEST_DIR, "docker", "compose.ark.yml"),
-      "-f", E2E_OVERLAY,
       "--profile", profile,
       ...args,
     ],
@@ -391,14 +392,14 @@ async function waitForLnChannel(): Promise<void> {
   }
 }
 
-/** Recreate intent-solver with the e2e overlay applied (carries the admin console settings). */
-export async function applySolverOverlay(): Promise<void> {
+/** A reused stack keeps the solver it started with; recreate it when the pinned image moved. */
+async function syncSolverImage(): Promise<void> {
   const imageId = (await run("docker", ["image", "inspect", INTENT_SOLVER_IMAGE, "--format", "{{.Id}}"])).stdout.trim();
-  const current = await run("docker", ["inspect", "intent-solver", "--format", "{{.Image}} {{json .Config.Env}}"]).then(
-    (r) => r.stdout,
+  const running = await run("docker", ["inspect", "intent-solver", "--format", "{{.Image}}"]).then(
+    (r) => r.stdout.trim(),
     () => "",
   );
-  if (current.includes(imageId) && current.includes("ADMIN_PORT=")) return; // already applied
+  if (running === imageId) return;
   await compose(["up", "-d", "--force-recreate", "--no-deps", "intent-solver"]);
   await pollUntil("intent-solver", () => httpOk(`${SOLVER_HTTP_TEST_URL}/healthz`), 180_000);
 }
