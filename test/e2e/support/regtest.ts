@@ -57,6 +57,8 @@ export const INTENT_SOLVER_COMMIT = "bf6bde4f964fbad11b0a4071cad08ade45c5f607";
 const INTENT_SOLVER_IMAGE = process.env.E2E_INTENT_SOLVER_IMAGE ?? "intent-solver:bf6bde4";
 const INTENT_SOLVER_REPO = "https://github.com/arkade-os/intent-solver";
 const BUILD_CACHE = join(HERE, "..", "..", "..", ".e2e-cache");
+/** The solver withholds `unified-htlc-v1` from an arkd below 0.9.27; arkade-regtest still ships 0.9.25. */
+const ARKD_VERSION = "v0.9.27";
 
 const STACK_ENV = {
   ...process.env,
@@ -66,6 +68,9 @@ const STACK_ENV = {
   ARKD_PUBLIC_UNILATERAL_EXIT_DELAY: "512",
   ARKD_BOARDING_EXIT_DELAY: "2048",
   ARKD_CHECKPOINT_EXIT_DELAY: "1536",
+  ARKD_IMAGE: `ghcr.io/arkade-os/arkd:${ARKD_VERSION}`,
+  ARKD_WALLET_IMAGE: `ghcr.io/arkade-os/arkd-wallet:${ARKD_VERSION}`,
+  ARKD_SIGNER_IMAGE: `ghcr.io/arkade-os/arkd-signer:${ARKD_VERSION}`,
   INTENT_SOLVER_IMAGE,
   INTENT_SOLVER_MNEMONIC: SOLVER_MNEMONIC, // the compose file interpolates it, and .env.defaults is regtest.mjs-only
   AUTOMINE_INTERVAL: "0", // deterministic: mine only explicitly
@@ -126,6 +131,11 @@ export async function stackIsUp(): Promise<boolean> {
     })(),
   ]);
   return checks.every(Boolean);
+}
+
+async function arkdImageMatches(): Promise<boolean> {
+  const { stdout } = await run("docker", ["inspect", "arkd", "--format", "{{.Config.Image}}"]).catch(() => ({ stdout: "" }));
+  return stdout.trim() === STACK_ENV.ARKD_IMAGE;
 }
 
 /** A timelock unit change invalidates existing VTXO scripts, so an old test
@@ -248,13 +258,13 @@ export async function ensureStack(log: (s: string) => void = console.log): Promi
   await ensureIntentSolverImage(log);
   await nudgeChainIfStale();
   if (await stackIsUp()) {
-    if (await arkTimelocksMatch()) {
+    if ((await arkTimelocksMatch()) && (await arkdImageMatches())) {
       await syncSolverImage();
       log("regtest stack already healthy; reusing it");
       await waitForLnChannel();
       return;
     }
-    log("regtest timelocks changed; rebuilding the test-owned stack and volumes...");
+    log("regtest arkd timelocks or image changed; rebuilding the test-owned stack and volumes...");
     await run("node", ["regtest.mjs", "clean"], { cwd: REGTEST_DIR, env: STACK_ENV, timeout: 300_000 });
   }
   await assertPortsAvailable();
