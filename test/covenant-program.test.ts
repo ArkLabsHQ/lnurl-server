@@ -79,7 +79,7 @@ describe("compiler forwarding program", () => {
 
   it("makes renewal permissionless through operator and emulator while preserving everything", () => {
     const renew = compileCovenantV3(input()).functionByName("renew")!;
-    expect(renew.def.inputs ?? []).toEqual([]);
+    expect([...renew.def.tapscript.inputs ?? [], ...renew.def.arkadeScript?.inputs ?? []]).toEqual([]);
     expect(renew.def.tapscript.witness ?? []).toEqual([]);
     expect(renew.signerKeys).toEqual([serverPubkey]);
     const asm = arkade.ArkadeScript.decode(renew.arkadeScript!);

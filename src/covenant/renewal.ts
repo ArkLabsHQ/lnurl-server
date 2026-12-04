@@ -109,7 +109,7 @@ export function createCovenantRenewer(opts: {
             if (sponsor) {
               if (input.witnessUtxo?.amount !== BigInt(sponsor.value) || !input.witnessUtxo?.script ||
                 hex.encode(input.witnessUtxo.script) !== sponsor.script ||
-                ![sponsor.forfeitTapLeafScript, sponsor.intentTapLeafScript].some((leaf) =>
+                ![sponsor.forfeitTapLeafScript, sponsor.proofTapLeafScript].some((leaf) =>
                   JSON.stringify(input.tapLeafScript) === JSON.stringify([leaf])))
                 throw new Error("fee payer signing input mismatch");
               owned.push(index);
@@ -126,7 +126,7 @@ export function createCovenantRenewer(opts: {
       };
       const inputs = await withPrevTxs([{
         ...coin, tapTree: compiled.encode(),
-        intentTapLeafScript: renewal.tapLeafScript, forfeitTapLeafScript: renewal.tapLeafScript,
+        proofTapLeafScript: renewal.tapLeafScript, forfeitTapLeafScript: renewal.tapLeafScript,
         arkadeScriptBytes: renewal.arkadeScript!,
       }, ...sponsors.map((c) => ({ ...c, arkadeScriptBytes: new Uint8Array() }))], indexer);
       const packets = [EmulatorPacket.create([{ vin: 1, script: renewal.arkadeScript!, witness: new Uint8Array() }])];
@@ -148,7 +148,7 @@ export function createCovenantRenewer(opts: {
             const synthetic = unsigned.getInput(0);
             if (synthetic.witnessUtxo?.amount !== 0n || !synthetic.witnessUtxo.script ||
               hex.encode(synthetic.witnessUtxo.script) !== sponsors[0]!.script ||
-              JSON.stringify(synthetic.tapLeafScript) !== JSON.stringify([sponsors[0]!.intentTapLeafScript]))
+              JSON.stringify(synthetic.tapLeafScript) !== JSON.stringify([sponsors[0]!.proofTapLeafScript]))
               throw new Error("fee payer deletion proof input mismatch");
             const transaction = await feePayer!.identity.sign(unsigned, [0, ...sponsors.map((_, i) => i + 1)]);
             cleanup.signal.throwIfAborted();
@@ -163,7 +163,7 @@ export function createCovenantRenewer(opts: {
             ? [...deletePackets, createAssetPacket(new Map([[1, coin.assets]]), [
               { address: "", amount: 0 }, { address: params.staticAddress, amount: coin.value, assets: coin.assets },
             ])] : deletePackets);
-          const transaction = Intent.create(deleteMessage, [{ ...inputs[0]!, intentTapLeafScript: sweep.tapLeafScript }], [
+          const transaction = Intent.create(deleteMessage, [{ ...inputs[0]!, proofTapLeafScript: sweep.tapLeafScript }], [
             { script: new Uint8Array([0x6a]), amount: 0n },
             { script: ArkAddress.decode(params.staticAddress).pkScript, amount: BigInt(coin.value) }, deleteExtension.txOut(),
           ]);

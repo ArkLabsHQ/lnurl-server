@@ -21,7 +21,9 @@ function settleFrom(
   if (!record) return 0;
   for (const v of vtxos) {
     // An under-payment must never flip `settled`, exactly as on the static rail.
-    if (v.value * 1000 < record.amountMsat) continue;
+    // ponytail: a deposit settles up to its boarding allowance short, since the VTXO hides
+    // what the payer sent; check the deposit itself if that slack ever matters.
+    if (v.value * 1000 < record.amountMsat - (record.feeAllowanceMsat ?? 0)) continue;
     if (store.markObserved(record.paymentHash, v.txid)) return 1;
   }
   return 0;

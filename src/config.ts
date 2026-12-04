@@ -87,6 +87,10 @@ export interface AppConfig {
   maxSendable: number;
   /** Economic floor for the onchain rail, sats. @see ONCHAIN_MIN_SENDABLE_SATS */
   onchainMinSendableSats: number;
+  /** executord's public URL. Set, an onchain payment gets a deposit it boards into a covenant destination. */
+  onchainExecutorUrl?: string;
+  /** Sats a deposit may lose to boarding, borne by the receiver. */
+  onchainBoardingMaxFeeSats: number;
   invoiceTimeoutMs: number;
   verifyTtlMs: number;
   /** How long a handed-out destination stays watched. Separate from verifyTtlMs
@@ -196,6 +200,15 @@ export function loadConfig(env: Env = process.env): AppConfig {
   // sats — so advertising a dust-sized onchain minimum invites payments that cost
   // more to make than they deliver. Never lowers the rail below dust.
   const onchainMinSendableSats = integer(env, "ONCHAIN_MIN_SENDABLE_SATS", 10_000, { min: 1 });
+  const onchainExecutorUrl = env.ONCHAIN_EXECUTOR_URL ? httpUrl(env.ONCHAIN_EXECUTOR_URL, "ONCHAIN_EXECUTOR_URL") : undefined;
+  const onchainBoardingMaxFeeSats = integer(env, "ONCHAIN_BOARDING_MAX_FEE_SATS", 500, { min: 1 });
+  if (onchainExecutorUrl && !offlineReceive.covenantDestinations) {
+    throw new ConfigError("ONCHAIN_EXECUTOR_URL boards deposits into covenant destinations: set OFFLINE_COVENANT_DESTINATIONS=true");
+  }
+  // 330: arkd's dust, which a boarded output must still clear.
+  if (onchainExecutorUrl && onchainBoardingMaxFeeSats + 330 > onchainMinSendableSats) {
+    throw new ConfigError("ONCHAIN_BOARDING_MAX_FEE_SATS plus dust (330) must not exceed ONCHAIN_MIN_SENDABLE_SATS");
+  }
   const minSendable = integer(env, "MIN_SENDABLE", 1_000, { min: 1 });
   const maxSendable = integer(env, "MAX_SENDABLE", 100_000_000_000, { min: 1 });
   if (maxSendable < minSendable) throw new ConfigError("MAX_SENDABLE must be greater than or equal to MIN_SENDABLE");
@@ -211,6 +224,8 @@ export function loadConfig(env: Env = process.env): AppConfig {
     minSendable,
     maxSendable,
     onchainMinSendableSats,
+    ...(onchainExecutorUrl ? { onchainExecutorUrl } : {}),
+    onchainBoardingMaxFeeSats,
     invoiceTimeoutMs: integer(env, "INVOICE_TIMEOUT_MS", 30_000, { min: 1 }),
     verifyTtlMs: integer(env, "VERIFY_TTL_MS", 86_400_000, { min: 1 }),
     destinationWatchMs: integer(env, "DESTINATION_WATCH_MS", 604_800_000, { min: 1 }),

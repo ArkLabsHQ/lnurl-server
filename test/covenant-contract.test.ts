@@ -55,7 +55,7 @@ describe("covenantDestinationHandler", () => {
     const row = { ...contract(), params: serialized };
     expect(script.leaves).toHaveLength(4);
     const derived = handler.deriveTapscripts(script, row);
-    expect(derived.intentTapLeafScript).toEqual(script.leaves[3]);
+    expect(derived.proofTapLeafScript).toEqual(script.leaves[3]);
     expect(derived.forfeitTapLeafScript).toEqual(script.leaves[3]);
     expect(handler.getAllSpendingPaths(script, row, { collaborative: true, currentTime: Date.now() })).toHaveLength(4);
     expect(handler.createScript(handler.serializeParams({ ...params, version: COVENANT_V2 })).leaves).toHaveLength(3);

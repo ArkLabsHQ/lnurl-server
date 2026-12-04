@@ -444,6 +444,10 @@ export const MIGRATIONS: Migration[] = [
         WHERE arkade_asset_amount IS NOT NULL AND payout_reference IS NOT NULL;
     `,
   },
+  {
+    version: 39,
+    up: `ALTER TABLE settlements ADD COLUMN onchain_deposit TEXT;`,
+  },
 ];
 
 export const LATEST_MIGRATION = Math.max(...MIGRATIONS.map((m) => m.version));

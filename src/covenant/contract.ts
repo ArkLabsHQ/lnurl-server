@@ -66,7 +66,7 @@ interface DerivesTapscripts {
     contract: Contract,
   ): {
     forfeitTapLeafScript: VtxoScript["leaves"][number];
-    intentTapLeafScript: VtxoScript["leaves"][number];
+    proofTapLeafScript: VtxoScript["leaves"][number];
     tapTree: Uint8Array;
   };
 }
@@ -77,7 +77,7 @@ export const covenantDestinationHandler: ContractHandler<CovenantContractParams,
   /** v3 batch proofs use renewal; older contracts require the user's collaborative leaf. */
   deriveTapscripts: (script) => ({
     forfeitTapLeafScript: script.leaves[RENEW_LEAF] ?? script.leaves[COLLABORATIVE_LEAF]!,
-    intentTapLeafScript: script.leaves[RENEW_LEAF] ?? script.leaves[COLLABORATIVE_LEAF]!,
+    proofTapLeafScript: script.leaves[RENEW_LEAF] ?? script.leaves[COLLABORATIVE_LEAF]!,
     tapTree: script.encode(),
   }),
 
