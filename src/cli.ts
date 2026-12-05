@@ -4,6 +4,7 @@ import { VERSION } from "./version.js";
 import { SessionManager } from "./services/sessions.js";
 import type { Db } from "./db/connection.js";
 import { pathToFileURL } from "node:url";
+import { hex } from "@scure/base";
 import { ConfigError } from "./errors.js";
 import { probeBootEndpoint } from "./boot-probe.js";
 
@@ -82,6 +83,12 @@ async function main(): Promise<void> {
     });
     const settlements = new DbSettlementStore(db, config.verifyTtlMs, undefined, config.destinationWatchMs);
     const off = config.offlineReceive;
+    if (!off.emulatorUrl) {
+      const { OfflineSwapStore } = await import("./offline-swap-store.js");
+      if (new OfflineSwapStore(db, config.verifyTtlMs).hasPendingLegacyClaims()) {
+        throw new ConfigError("pending legacy Lightning claims require OFFLINE_EMULATOR_URL");
+      }
+    }
     if (off.emulatorUrl) {
       const response = await probeBootEndpoint(`${off.emulatorUrl}/v1/info`, "emulator info endpoint");
       await response.body?.cancel();
@@ -176,7 +183,7 @@ async function main(): Promise<void> {
       offlineSwaps = new OfflineSwapStore(db, config.verifyTtlMs);
       const { createSelfClaimer } = await import("./covenant/self-claim.js");
       const selfClaimer = createSelfClaimer({ arkServerUrl: off.arkServerUrl, emulatorUrl: off.emulatorUrl, logger });
-      console.log(`offline self-claim: enabled (emulator=${off.emulatorUrl})`);
+      console.log(`offline self-claim: enabled (operator${off.emulatorUrl ? ", legacy emulator configured" : ""})`);
       const { httpTransport } = await import("@arkade-os/swap/protocol");
       offlineSwapCreator = await createOfflineSwapCoordinator({
         discovery,
@@ -185,7 +192,6 @@ async function main(): Promise<void> {
         } : {}),
         nostrSecretKey: off.nostrSecretKey,
         ...(off.rfqHttpUrl ? { transportFactory: () => httpTransport(off.rfqHttpUrl!) } : {}),
-        emulatorUrl: off.emulatorUrl,
         arkServerUrl: off.arkServerUrl,
         selfClaimer,
         ...(contracts ? { contracts } : {}),
@@ -208,7 +214,7 @@ async function main(): Promise<void> {
     let covenantDestinations: import("./covenant/destination.js").CovenantDestinationProvider | undefined;
     let onchainDeposits: import("./covenant/onchain-deposit.js").OnchainDeposits | undefined;
     if (off.covenantDestinations && contracts) {
-      const { createCovenantDestinationProvider } = await import("./covenant/destination.js");
+      const { createCovenantDestinationProvider, toCompressed, toXOnly } = await import("./covenant/destination.js");
       const covenantProvider = createCovenantDestinationProvider({
         arkServerUrl: off.arkServerUrl,
         emulatorUrl: off.emulatorUrl,
@@ -228,22 +234,32 @@ async function main(): Promise<void> {
       const arkInfo = await renewalArk.getInfo();
       const renewalNetwork = networkFromArkadeInfo(arkInfo);
       if (config.onchainExecutorUrl) {
-        const { BOARD_TO_TEMPLATE_ID, createOnchainDeposits } = await import("./covenant/onchain-deposit.js");
+        const { BOARDING_MARGIN_MS, createOnchainDeposits } = await import("./covenant/onchain-deposit.js");
         const executor = new RestExecutorProvider(config.onchainExecutorUrl);
-        onchainDeposits = createOnchainDeposits({
-          executor,
-          network: renewalNetwork,
-          keys: covenantProvider.keys,
-          boardingExitDelay: arkInfo.boardingExitDelay,
-          maxFeeSats: config.onchainBoardingMaxFeeSats,
-        });
-        // Not fatal: until the executor serves board_to, every onchain payment falls back to the boarding address.
-        const served = await Promise.race([
-          executor.listTemplates().then((templates) => templates.some((t) => t.id === BOARD_TO_TEMPLATE_ID && t.status === "active")),
-          new Promise<boolean>((resolve) => setTimeout(resolve, 5_000, false).unref()),
-        ]).catch(() => false);
-        if (!served) logger.warn("onchain_deposits_unserved", { executor: config.onchainExecutorUrl, template: BOARD_TO_TEMPLATE_ID });
-        console.log(`onchain deposits: enabled (executor=${config.onchainExecutorUrl}, max fee=${config.onchainBoardingMaxFeeSats} sat)`);
+        try {
+          if (config.destinationWatchMs <= BOARDING_MARGIN_MS) throw new Error("onchain deposits require DESTINATION_WATCH_MS over one day");
+          const [executorInfo, keys] = await Promise.all([
+            probeBootEndpoint(`${executor.url.replace(/\/+$/, "")}/v1/info`, "executor info endpoint", 5_000)
+              .then((response) => response.json() as ReturnType<typeof executor.getInfo>),
+            covenantProvider.keys(),
+          ]);
+          if (executorInfo.network !== renewalNetwork.name ||
+              hex.encode(toXOnly(hex.decode(executorInfo.operatorPubkey))) !== hex.encode(toXOnly(keys.serverPubkey)) ||
+              !executorInfo.emulatorPubkey ||
+              hex.encode(toCompressed(hex.decode(executorInfo.emulatorPubkey))) !== hex.encode(toCompressed(keys.emulatorPubkey))) {
+            throw new Error("executor network or signing keys do not match the Arkade operator and emulator");
+          }
+          onchainDeposits = await createOnchainDeposits({
+            executor,
+            network: renewalNetwork,
+            keys: covenantProvider.keys,
+            boardingExitDelay: arkInfo.boardingExitDelay,
+            maxFeeSats: config.onchainBoardingMaxFeeSats,
+          });
+          console.log(`onchain deposits: enabled (executor=${config.onchainExecutorUrl}, max fee=${config.onchainBoardingMaxFeeSats} sat)`);
+        } catch (error) {
+          logger.warn("onchain_deposits_unserved", { executor: config.onchainExecutorUrl, error: String(error) });
+        }
       }
       const renewalAbort = new AbortController();
       runtime.addStop(() => renewalAbort.abort(new Error("server shutdown")));

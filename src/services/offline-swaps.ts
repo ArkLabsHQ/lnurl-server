@@ -2,8 +2,8 @@
 // (`lightning:BTC -> arkade:BTC`). When a wallet is offline, the server requests a
 // quote from an intent solver, verifies the solver's hold invoice against the swap's
 // own payment hash, and hands it to the payer as `pr`. The server generates the
-// preimage P. The solver funds a VHTLC whose covenant can only pay the user's
-// registered Arkade address (`enforcePayTo`), and this server pushes the covenant
+// preimage P. The solver funds a unified HTLC whose covenant can only pay the user's
+// registered Arkade address, and this server pushes the covenant
 // claim leaf itself once the payer pays — so it holds no user keys or funds. The
 // RFQ carries no claim packet. Knowing P lets the server settle nothing itself:
 // the covenant-constrained claim pays only the user, which is why a preimage may
@@ -16,9 +16,10 @@
 
 import { hex } from "@scure/base";
 import { sideLimits } from "@arkade-os/solver-discovery";
-import { ArkAddress, RestArkProvider, RestIndexerProvider, VHTLCV2ContractHandler, getNetwork, toXOnly, type NetworkName } from "@arkade-os/sdk";
+import { arkade, ArkAddress, RestArkProvider, RestIndexerProvider, getNetwork, toXOnly, type NetworkName } from "@arkade-os/sdk";
 import {
   deriveLightningReceive,
+  LIGHTNING_RECEIVE_PAIR,
   lightningReceiveRequest,
   paymentHashOf,
   registerLockupContract,
@@ -27,17 +28,18 @@ import {
   type LockupContractWriter,
   type RfqTransport,
 } from "@arkade-os/swap/protocol";
+import { RFQ_CONTRACT_VERSIONS_KEY, RFQ_CONTRACT_VERSION_KEY, UNIFIED_HTLC_V1 } from "@arkade-os/swap/rfq-contract";
 import { nostrRfqTransport } from "@arkade-os/swap/nostr";
 import { verifyReceiveWindow } from "@arkade-os/swap/advanced";
 import { invoiceFactsFromBolt11 } from "../bolt11.js";
-import { MalformedRecordError, RailRefusedError, SolverQuoteError, UpstreamError } from "../errors.js";
+import { MalformedRecordError, RailRefusedError, SolverQuoteError } from "../errors.js";
 import { checkedPreimage, randomEntropy, type EntropyProvider } from "../covenant/entropy.js";
 import { createLogger, type Logger } from "../logger.js";
 import type { OfflineSolverRoutingConfig } from "../config.js";
 import type { DiscoveryService, SolverCandidate } from "./solver-discovery.js";
 import { rankReceiveSolvers } from "./solver-routing.js";
 import { observeLockupPayout, type SelfClaimer, type SelfClaimOutcome } from "../covenant/self-claim.js";
-import { deserializeSelfClaim } from "../covenant/self-claim-codec.js";
+import { restoreSelfClaim, selfClaimParams } from "../covenant/self-claim-codec.js";
 
 export interface OfflineSwapParams {
   /** Invoice amount by default; exact owner payout when amountSide is "to". */
@@ -63,14 +65,15 @@ export interface OfflineSwapResult {
   /** Payment hash — the LUD-21 verify key. */
   preimageHash: string;
   lockupAddress: string;
-  recovery: OfflineSwapRecoveryV1;
+  recovery: OfflineSwapRecovery;
   /** Unix seconds: the earlier of the invoice's expiry and the quote's valid_until.
    *  Optional so an injected creator that predates it still compiles. */
   invoiceExpiresAt?: number;
 }
 
-export interface OfflineSwapRecoveryV1 {
-  version: 1;
+export interface OfflineSwapRecovery {
+  /** 1 is the legacy VHTLCv2; 2 stores the operator-signed UnifiedHTLC program. */
+  version: 1 | 2;
   solverName: string;
   solverPubkey: string;
   relays: string[];
@@ -87,15 +90,15 @@ export interface OfflineSwapCreator {
   /** Quote a solver-mediated receive paying `receiveAddress`. */
   create(params: OfflineSwapParams): Promise<OfflineSwapResult>;
   /** True once the solver reports the payer's invoice settled. */
-  isSettled(swapId: string, recovery?: OfflineSwapRecoveryV1): Promise<boolean>;
+  isSettled(swapId: string, recovery?: OfflineSwapRecovery): Promise<boolean>;
   /** The solver's own state for the swap, undefined while unknown. Read in place of `isSettled` when present. */
-  status?(swapId: string, recovery?: OfflineSwapRecoveryV1): Promise<string | undefined>;
+  status?(swapId: string, recovery?: OfflineSwapRecovery): Promise<string | undefined>;
   /** Present when the creator pushes the covenant claim leaf. @see SelfClaimer */
-  selfClaim?(swapId: string, preimage: string, recovery?: OfflineSwapRecoveryV1): Promise<SelfClaimOutcome>;
+  selfClaim?(swapId: string, preimage: string, recovery?: OfflineSwapRecovery): Promise<SelfClaimOutcome>;
   /** This lockup's payout to the covenant's receiver, or undefined while no spend proves one.
    *  Required, not a capability like {@link selfClaim}: settlement rests on nothing else, so a
    *  creator lacking it could settle no swap at all. @see observeLockupPayout */
-  observePayout(swapId: string, recovery?: OfflineSwapRecoveryV1): Promise<string | undefined>;
+  observePayout(swapId: string, recovery?: OfflineSwapRecovery): Promise<string | undefined>;
   /** Close and forget one terminal swap's pinned transport. */
   release?(swapId: string): Promise<void>;
   /** Close transports whose swaps are no longer in durable pending storage. */
@@ -109,8 +112,6 @@ export interface IntentSwapSettings {
   routing?: OfflineSolverRoutingConfig & { usage?: () => ReadonlyMap<string, number> };
   /** 32-byte hex Nostr identity for the transport; ephemeral per boot when unset. */
   nostrSecretKey?: string;
-  /** Emulator base URL — the source of the covenant's emulator key. */
-  emulatorUrl: string;
   /** Arkade operator URL — signer key, exit delay and network come from its getInfo. */
   arkServerUrl: string;
   /** Pushes each lockup's covenant claim leaf. */
@@ -128,7 +129,6 @@ export interface IntentSwapSettings {
  *  operator/emulator rekey is picked up without a restart. */
 interface CorridorContext {
   network: string;
-  emulatorPubkey: Uint8Array; // x-only — the covenant's emulator co-signer
   serverPubkey: Uint8Array; // x-only operator signer key
   claimDelay: number;
   hrp: string;
@@ -150,19 +150,13 @@ function nostrTransport(solverPubkey: string, relays: string[], nostrSecretKey?:
   });
 }
 
-/** A quote amount as sats.
- *
- *  `from_amount`/`to_amount` are a number of sats on HTLC-class corridors — which
- *  this one is — and a canonical decimal string only on arkade<->arkade asset
- *  legs, whose bigint range a JS number cannot hold. So a string here is a
- *  corridor the caller did not ask for, and rejecting beats coercing: `Number()`
- *  would silently round an asset amount, while leaving it alone is worse still,
- *  since `"50" !== 50` rejects a correct quote and `"9" > "10"` is true. */
+/** Unified HTLC quotes allow integer sats or their canonical decimal string. */
 function quoteSats(field: string, value: number | string): number {
-  if (typeof value !== "number" || !Number.isSafeInteger(value)) {
-    throw new SolverQuoteError(`solver quoted ${field} as ${JSON.stringify(value)}, which is not a whole number of sats`);
+  const amount = typeof value === "string" && /^[1-9][0-9]*$/.test(value) ? Number(value) : value;
+  if (typeof amount !== "number" || !Number.isSafeInteger(amount) || amount <= 0) {
+    throw new SolverQuoteError(`solver quoted ${field} as ${JSON.stringify(value)}, which is not a positive whole number of sats`);
   }
-  return value;
+  return amount;
 }
 
 function compressedKey(v: unknown, name: string): Uint8Array {
@@ -172,27 +166,10 @@ function compressedKey(v: unknown, name: string): Uint8Array {
   return hex.decode(v.toLowerCase());
 }
 
-/** Ceiling on each key fetch. Unbounded, a hung emulator parks every quote waiting on the
- *  corridor context, and those hold the MAX_CONCURRENT_OFFLINE_QUOTES slots with them. */
-const KEY_FETCH_TIMEOUT_MS = 5_000;
-
-/** Emulator key straight from the emulator: x-only or compressed hex, as served
- *  by `GET /v1/info`. */
-async function fetchEmulatorKey(emulatorUrl: string): Promise<Uint8Array> {
-  const res = await fetch(`${emulatorUrl}/v1/info`, { signal: AbortSignal.timeout(KEY_FETCH_TIMEOUT_MS) });
-  if (!res.ok) throw new UpstreamError("emulator info endpoint", res.status);
-  const body = (await res.json()) as { signerPubkey?: unknown };
-  const v = body.signerPubkey;
-  if (typeof v !== "string" || !/^([0-9a-f]{64}|0[23][0-9a-f]{64})$/i.test(v)) {
-    throw new MalformedRecordError("emulator signerPubkey: expected 32-byte x-only or 33-byte compressed pubkey (hex)");
-  }
-  return hex.decode(v.toLowerCase());
-}
-
 /**
  * Real creator over the published RFQ corridor client (`@arkade-os/swap`).
  * Unit tests use fake transports; the funded E2E exercises a real solver,
- * emulator, and operator through a test-only HTTP RFQ adapter. Nostr transport
+ * and operator through a test-only HTTP RFQ adapter. Nostr transport
  * remains part of the deployment canary on the target network.
  */
 export async function createOfflineSwapCoordinator(settings: IntentSwapSettings): Promise<OfflineSwapCreator> {
@@ -208,7 +185,7 @@ export async function createOfflineSwapCoordinator(settings: IntentSwapSettings)
     pinned.delete(swapId);
     await transport.close().catch(() => {});
   };
-  const status = async (swapId: string, recovery?: OfflineSwapRecoveryV1): Promise<string | undefined> => {
+  const status = async (swapId: string, recovery?: OfflineSwapRecovery): Promise<string | undefined> => {
     let transport = pinned.get(swapId);
     if (!transport && recovery) {
       if (recovery.rfqId !== swapId) throw new Error("offline swap recovery RFQ id mismatch");
@@ -224,18 +201,14 @@ export async function createOfflineSwapCoordinator(settings: IntentSwapSettings)
     }
   };
 
-  /** The lockup rebuilt from its persisted recovery row — no emulator or network, so operator
-   *  key rotation cannot break it. Callers read the payout script off this, so the address
-   *  check is what makes it trustworthy: a row rebuilding to another lockup is refused. */
-  const restoreLockup = (swapId: string, recovery: OfflineSwapRecoveryV1): ReturnType<typeof deserializeSelfClaim> => {
+  /** Rebuild with the keys committed at issuance so operator key rotation cannot change the address. */
+  const restoreLockup = (swapId: string, recovery: OfflineSwapRecovery) => {
     if (recovery.rfqId !== swapId) throw new Error("offline swap recovery RFQ id mismatch");
-    const restored = deserializeSelfClaim(JSON.stringify({
-      version: recovery.version,
-      expectedAmount: recovery.expectedAmount,
-      params: recovery.script,
-    }));
+    const restored = restoreSelfClaim(recovery.version, recovery.expectedAmount, recovery.script);
     const hrp = ArkAddress.decode(recovery.lockupAddress).hrp;
-    if (restored.script.address(hrp, restored.script.options.server).encode() !== recovery.lockupAddress) {
+    const operatorKey = restored.script instanceof arkade.ArkadeProgramScript
+      ? restored.script.keys.operatorKey : restored.script.options.server;
+    if (restored.script.address(hrp, operatorKey).encode() !== recovery.lockupAddress) {
       throw new Error("offline swap recovery lockup address mismatch");
     }
     return restored;
@@ -246,12 +219,10 @@ export async function createOfflineSwapCoordinator(settings: IntentSwapSettings)
     const now = Date.now();
     if (!cached || now - cached.at > CONTEXT_TTL_MS) {
       const ctx = (async (): Promise<CorridorContext> => {
-        const infoP = arkProvider.getInfo();
-        const [emulatorKey, info] = await Promise.all([fetchEmulatorKey(settings.emulatorUrl), infoP]);
+        const info = await arkProvider.getInfo();
         const network = getNetwork(info.network as NetworkName);
         return {
           network: info.network,
-          emulatorPubkey: toXOnly(emulatorKey, "emulator signer key"),
           serverPubkey: toXOnly(hex.decode(info.signerPubkey), "ark signer key"),
           claimDelay: unilateralClaimDelay(Number(info.unilateralExitDelay)),
           hrp: network.hrp,
@@ -289,7 +260,7 @@ export async function createOfflineSwapCoordinator(settings: IntentSwapSettings)
           (maxPayAmountSat !== undefined && minPayAmountSat > maxPayAmountSat))) {
         throw new Error("The minimum payer amount must fit the payer bounds");
       }
-      const eligible = settings.discovery.selectLightningReceive(params.amountSat, ctx.emulatorPubkey, amountSide);
+      const eligible = settings.discovery.selectLightningReceive(params.amountSat, amountSide);
       if (!eligible.length) throw new RailRefusedError(`no solver card supports a ${params.amountSat} sat lightning receive`);
       const routing = settings.routing;
       let usage: ReadonlyMap<string, number> | undefined;
@@ -312,14 +283,23 @@ export async function createOfflineSwapCoordinator(settings: IntentSwapSettings)
           const preimage = checkedPreimage(settings.entropy ?? randomEntropy);
           const paymentHash = paymentHashOf(preimage);
           const rfqId = hex.encode(crypto.getRandomValues(new Uint8Array(32)));
-          const quote = await transport.requestQuote(lightningReceiveRequest({
-            rfqId,
-            paymentHash,
-            payoutAddress: params.receiveAddress,
-            payoutPubkey,
-            amount: params.amountSat,
-            amountSide,
-          }));
+          const quote = await transport.requestQuote({
+            ...lightningReceiveRequest({
+              rfqId,
+              paymentHash,
+              payoutAddress: params.receiveAddress,
+              payoutPubkey,
+              amount: params.amountSat,
+              amountSide,
+            }),
+            [RFQ_CONTRACT_VERSIONS_KEY]: [UNIFIED_HTLC_V1],
+          });
+          if (quote.rfq_id !== rfqId || quote.pair !== LIGHTNING_RECEIVE_PAIR || quote.profile?.payment_hash !== paymentHash) {
+            throw new SolverQuoteError("solver quote does not match the Lightning receive request");
+          }
+          if (quote[RFQ_CONTRACT_VERSION_KEY] !== UNIFIED_HTLC_V1) {
+            throw new SolverQuoteError(`solver did not quote ${UNIFIED_HTLC_V1}`);
+          }
           const fromAmount = quoteSats("from_amount", quote.from_amount);
           const toAmount = quoteSats("to_amount", quote.to_amount);
           const targetAmount = amountSide === "to" ? toAmount : fromAmount;
@@ -333,23 +313,27 @@ export async function createOfflineSwapCoordinator(settings: IntentSwapSettings)
           if (amountSide === "to" && (!payer || BigInt(fromAmount) < payer.min || BigInt(fromAmount) > payer.max)) {
             throw new SolverQuoteError("solver quote exceeds its advertised payer bounds");
           }
+          const now = Math.floor(Date.now() / 1000);
           const derived = deriveLightningReceive({
             quote,
             paymentHash,
             payoutPubkey,
             payoutAddress: params.receiveAddress,
             operatorPubkey: ctx.serverPubkey,
-            emulatorPubkey: ctx.emulatorPubkey,
+            // The unified path uses the operator key, even though the helper
+            // still requires an emulator key for legacy VHTLC derivation.
+            emulatorPubkey: ctx.serverPubkey,
             claimDelay: ctx.claimDelay,
             hrp: ctx.hrp,
-          });
+            now,
+          }, UNIFIED_HTLC_V1);
           const { payDeadline } = verifyReceiveInvoice({
             invoice: derived.invoice,
             decode: (invoice) => invoiceFactsFromBolt11(invoice, amountSide === "to"),
             paymentHash,
-            quote,
+            quote: { ...quote, from_amount: fromAmount, to_amount: toAmount },
           });
-          verifyReceiveWindow({ quote, quoteId: rfqId, payDeadline, now: Math.floor(Date.now() / 1000) });
+          verifyReceiveWindow({ quote, quoteId: rfqId, payDeadline, now });
           if (settings.contracts) {
             // Before the invoice leaves, so nothing funds a lockup with no row — but
             // not fatal as it is in a wallet: the poller claims off the indexer by
@@ -370,14 +354,13 @@ export async function createOfflineSwapCoordinator(settings: IntentSwapSettings)
             lockupAddress: derived.address,
             invoiceExpiresAt: payDeadline,
             recovery: {
-              version: 1,
               solverName: candidate.name,
               solverPubkey: candidate.discoveryPubkey,
               relays: [...candidate.relays],
               rfqId,
               lockupAddress: derived.address,
               expectedAmount: toAmount,
-              script: VHTLCV2ContractHandler.serializeParams(derived.script.options),
+              ...selfClaimParams(derived.script),
             },
           };
         } catch (error) {
@@ -402,7 +385,7 @@ export async function createOfflineSwapCoordinator(settings: IntentSwapSettings)
     },
 
     ...(settings.selfClaimer
-      ? { selfClaim: async (swapId: string, preimage: string, recovery?: OfflineSwapRecoveryV1) => {
+      ? { selfClaim: async (swapId: string, preimage: string, recovery?: OfflineSwapRecovery) => {
           if (recovery) {
             const restored = restoreLockup(swapId, recovery);
             settings.selfClaimer!.register({ swapId, script: restored.script, expectedAmount: restored.expectedAmount });

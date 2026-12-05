@@ -4,7 +4,7 @@
  * The full funded settlement path: this repo's lnurl-server uses its production
  * persistence and recovery wiring with a test-only HTTP RFQ adapter to quote a
  * `lightning:BTC->arkade:BTC` swap with the regtest intent-solver; the stack's
- * counterparty LND pays the hold invoice for real; the solver funds a VHTLC
+ * counterparty LND pays the hold invoice for real; the solver funds a unified HTLC
  * pinned to the user's registered Arkade address; this server pushes the
  * covenant claim leaf itself; the solver settles the HTLC; the server's settlement poller flips LUD-21 verify via the solver's RFQ status.
  *
@@ -52,7 +52,6 @@ import {
   mine,
   nodeSqliteStorage,
   ARKD_URL,
-  EMULATOR_URL,
   SOLVER_HTTP_TEST_URL,
 } from "./support/regtest.js";
 
@@ -116,7 +115,7 @@ describe("e2e: offline receive via the intents corridor (self-claim)", () => {
     settlements = new DbSettlementStore(db, 3_600_000);
     const offlineSwaps = new OfflineSwapStore(db, 3_600_000);
     const card = solverCard("registry", 30, "regtest");
-    const realSelfClaimer = createSelfClaimer({ arkServerUrl: ARKD_URL, emulatorUrl: EMULATOR_URL });
+    const realSelfClaimer = createSelfClaimer({ arkServerUrl: ARKD_URL });
     creator = await createOfflineSwapCoordinator({
       discovery: { selectLightningReceive: () => [{
         name: card.name,
@@ -127,7 +126,6 @@ describe("e2e: offline receive via the intents corridor (self-claim)", () => {
         sourceType: "local",
       }] },
       transportFactory: () => httpTransport(SOLVER_HTTP_TEST_URL),
-      emulatorUrl: EMULATOR_URL,
       arkServerUrl: ARKD_URL,
       selfClaimer: {
         register: (registration) => realSelfClaimer.register(registration),
@@ -221,6 +219,9 @@ describe("e2e: offline receive via the intents corridor (self-claim)", () => {
     await startLocal();
     verifyUrl = `${baseUrl}/lnurl/verify/${paymentHash}`;
     expect(settlements.get(paymentHash)).toMatchObject({ swapId, settled: false });
+    expect(new OfflineSwapStore(db!, 3_600_000).listPending()).toContainEqual(expect.objectContaining({
+      paymentHash, recovery: expect.objectContaining({ version: 2, rfqId: swapId }),
+    }));
 
     // The payer pays the solver's hold invoice for real (returns immediately;
     // payinvoice blocks on the held HTLC for the life of the swap).
@@ -329,7 +330,7 @@ describe("e2e: nameless offline receive via the intents corridor (self-claim)", 
     settlements = new DbSettlementStore(db, 3_600_000);
     const offlineSwaps = new OfflineSwapStore(db, 3_600_000);
     const card = solverCard("registry", 30, "regtest");
-    const realSelfClaimer = createSelfClaimer({ arkServerUrl: ARKD_URL, emulatorUrl: EMULATOR_URL });
+    const realSelfClaimer = createSelfClaimer({ arkServerUrl: ARKD_URL });
     creator = await createOfflineSwapCoordinator({
       discovery: { selectLightningReceive: () => [{
         name: card.name,
@@ -340,7 +341,6 @@ describe("e2e: nameless offline receive via the intents corridor (self-claim)", 
         sourceType: "local",
       }] },
       transportFactory: () => httpTransport(SOLVER_HTTP_TEST_URL),
-      emulatorUrl: EMULATOR_URL,
       arkServerUrl: ARKD_URL,
       selfClaimer: {
         register: (registration) => realSelfClaimer.register(registration),

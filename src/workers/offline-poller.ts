@@ -4,7 +4,7 @@ import type { OfflineSwapStore } from "../offline-swap-store.js";
 import { createLogger, type Logger } from "../logger.js";
 import { startCatchUpLoop } from "./catch-up-loop.js";
 
-type Pending = { swapId: string; paymentHash: string; preimage: string; recovery?: import("../services/offline-swaps.js").OfflineSwapRecoveryV1 };
+type Pending = { swapId: string; paymentHash: string; preimage: string; recovery?: import("../services/offline-swaps.js").OfflineSwapRecovery };
 
 export interface SettlementHooks {
   /** After a swap newly settles. A failure is logged, never fatal: the swap stays settled. */

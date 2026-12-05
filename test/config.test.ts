@@ -108,12 +108,19 @@ describe("loadConfig", () => {
     expect(() => loadConfig({ ...base, SOLVER_CARDS_FILE: "/cards.json" })).toThrow(/ARK_SERVER_URL/);
   });
 
-  it("refuses offline receive without the emulator, naming it", () => {
+  it("enables unified offline receive without an emulator when solver configuration is present", () => {
     const withArk = { ...base, ARK_SERVER_URL: "https://ark.example" };
-    expect(() => loadConfig({ ...withArk, SOLVER_CARDS_FILE: "/cards.json" })).toThrow(/OFFLINE_EMULATOR_URL/);
-    expect(() => loadConfig({ ...withArk, SOLVER_REGISTRY_URLS: "https://r.example/m.json" })).toThrow(/OFFLINE_EMULATOR_URL/);
-    expect(() => loadConfig({ ...withArk, NOSTR_SECRET_KEY: "a".repeat(64) })).toThrow(/OFFLINE_EMULATOR_URL/);
-    expect(() => loadConfig({ ...withArk, SOLVER_RFQ_HTTP_URL: "http://localhost:8787" })).toThrow(/OFFLINE_EMULATOR_URL/);
+    expect(loadConfig(withArk).offlineReceive.enabled).toBe(false);
+    for (const settings of [
+      { SOLVER_CARDS_FILE: "/cards.json" },
+      { SOLVER_REGISTRY_URLS: "https://r.example/m.json" },
+      { NOSTR_SECRET_KEY: "a".repeat(64) },
+      { SOLVER_RFQ_HTTP_URL: "http://localhost:8787" },
+    ]) {
+      const { offlineReceive } = loadConfig({ ...withArk, ...settings });
+      expect(offlineReceive).toMatchObject({ enabled: true, covenantDestinations: false });
+      expect(offlineReceive.emulatorUrl).toBeUndefined();
+    }
   });
 
   it.each(["COVCLAIMD_URL", "OFFLINE_STAMP_CLAIM_PACKET"])("rejects removed %s", (name) => {

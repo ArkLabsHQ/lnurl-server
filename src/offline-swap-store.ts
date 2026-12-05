@@ -1,7 +1,7 @@
 import { ArkAddress } from "@arkade-os/sdk";
 import { hex } from "@scure/base";
 import type { Db } from "./db/connection.js";
-import type { OfflineSwapRecoveryV1 } from "./services/offline-swaps.js";
+import type { OfflineSwapRecovery } from "./services/offline-swaps.js";
 import { MalformedRecordError } from "./errors.js";
 import type { QuotedAmount } from "./quote-provider.js";
 
@@ -19,13 +19,13 @@ export interface AcceptedOfflineSwap {
   addressId?: number;
   /** Unix ms the payer must pay by. */
   expiresAt?: number;
-  recovery: OfflineSwapRecoveryV1;
+  recovery: OfflineSwapRecovery;
 }
 
 export interface PendingOfflineSwap {
   paymentHash: string;
   preimage: string;
-  recovery: OfflineSwapRecoveryV1;
+  recovery: OfflineSwapRecovery;
 }
 
 interface PendingRow {
@@ -51,15 +51,17 @@ function isRelayUrl(value: unknown): value is string {
   }
 }
 
-function recoveryOf(row: PendingRow): OfflineSwapRecoveryV1 {
+function recoveryOf(row: PendingRow): OfflineSwapRecovery {
   const relays = JSON.parse(row.relays_json) as unknown;
   const body = JSON.parse(row.recovery_json) as { script?: unknown };
-  if (row.recovery_version !== 1) throw new MalformedRecordError(`unsupported offline swap recovery version ${row.recovery_version}`);
+  if (row.recovery_version !== 1 && row.recovery_version !== 2) {
+    throw new MalformedRecordError(`unsupported offline swap recovery version ${row.recovery_version}`);
+  }
   if (!Array.isArray(relays) || relays.length === 0 || !relays.every(isRelayUrl)) throw new MalformedRecordError("invalid offline swap relays");
   if (!body.script || typeof body.script !== "object" || Array.isArray(body.script)) throw new MalformedRecordError("invalid offline swap script recovery");
   if (!Object.values(body.script).every((value) => typeof value === "string")) throw new MalformedRecordError("invalid offline swap script parameter");
   return {
-    version: 1,
+    version: row.recovery_version,
     solverName: row.solver_name,
     solverPubkey: row.solver_pubkey,
     relays,
@@ -71,7 +73,7 @@ function recoveryOf(row: PendingRow): OfflineSwapRecoveryV1 {
 }
 
 /** The restart-recovery row for a corridor swap; the caller owns the transaction. */
-export function insertOfflineSwap(db: Db, paymentHash: string, recovery: OfflineSwapRecoveryV1, createdAt: number): void {
+export function insertOfflineSwap(db: Db, paymentHash: string, recovery: OfflineSwapRecovery, createdAt: number): void {
   db.prepare(
     "INSERT INTO offline_swaps (payment_hash, rfq_id, solver_name, solver_pubkey, relays_json, recovery_version, recovery_json, lockup_address, expected_amount, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
   ).run(
@@ -117,6 +119,14 @@ export class OfflineSwapStore {
        WHERE s.swap_id IS NOT NULL AND s.settled = 0 AND s.preimage IS NOT NULL AND s.created_at > ?`,
     ).all(this.now() - this.ttlMs) as unknown as PendingRow[];
     return rows.map((row) => ({ paymentHash: row.payment_hash, preimage: row.preimage, recovery: recoveryOf(row) }));
+  }
+
+  hasPendingLegacyClaims(): boolean {
+    return this.db.prepare(
+      `SELECT 1 FROM settlements s JOIN offline_swaps o ON o.payment_hash = s.payment_hash
+       WHERE s.swap_id IS NOT NULL AND s.settled = 0 AND s.preimage IS NOT NULL AND s.created_at > ?
+         AND o.recovery_version = 1 LIMIT 1`,
+    ).get(this.now() - this.ttlMs) !== undefined;
   }
 
   /** Settled swaps inside {@link listPending}'s window that recorded no payout — a claim

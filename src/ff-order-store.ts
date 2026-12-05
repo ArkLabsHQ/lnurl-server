@@ -1,5 +1,5 @@
 import type { Db } from "./db/connection.js";
-import type { OfflineSwapRecoveryV1 } from "./services/offline-swaps.js";
+import type { OfflineSwapRecovery } from "./services/offline-swaps.js";
 import { insertOfflineSwap } from "./offline-swap-store.js";
 
 /** A token-deposit receive as accepted: the corridor swap that pays the receiver, and
@@ -15,7 +15,7 @@ export interface AcceptedFfOrder {
   paymentOption: string;
   /** Unix ms the payer must deposit by: the quote's deadline, not the order's (`order.expiresAt`, seconds). */
   expiresAt?: number;
-  recovery: OfflineSwapRecoveryV1;
+  recovery: OfflineSwapRecovery;
   order: {
     id: string;
     token: string;

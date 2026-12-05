@@ -6,7 +6,7 @@
 // it asks the indexer directly — a stronger answer than the contract store's copy.
 
 import { ArkAddress, isContractVtxoEvent, type IContractManager } from "@arkade-os/sdk";
-import { SWAP_LOCKUP_CONTRACT_TYPE } from "@arkade-os/swap/protocol";
+import { SWAP_LOCKUP_CONTRACT_KIND, SWAP_LOCKUP_CONTRACT_TYPE } from "@arkade-os/swap/protocol";
 import { hex } from "@scure/base";
 import type { OfflineSwapStore } from "../offline-swap-store.js";
 import { createLogger, type Logger } from "../logger.js";
@@ -44,7 +44,9 @@ export function startLockupWatcher(
   const timers = new Set<ReturnType<typeof setTimeout>>();
   const unsubscribe = contracts.onContractEvent((event) => {
     const spent = event.type === "vtxo_spent";
-    if ((event.type !== "vtxo_received" && !spent) || !isContractVtxoEvent(event) || event.contract.type !== SWAP_LOCKUP_CONTRACT_TYPE) return;
+    if ((event.type !== "vtxo_received" && !spent) || !isContractVtxoEvent(event)) return;
+    const { type, metadata } = event.contract;
+    if (type !== SWAP_LOCKUP_CONTRACT_TYPE && !(type === "arkade" && metadata?.kind === SWAP_LOCKUP_CONTRACT_KIND)) return;
     let swapIds: string[] | undefined;
     try {
       swapIds = pendingScripts(swaps).get(event.contractScript);

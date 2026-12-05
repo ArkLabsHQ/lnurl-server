@@ -24,7 +24,7 @@ import { OfflineSwapStore } from "../src/offline-swap-store.js";
 import { COVENANT_CONTRACT_TYPE, covenantDestinationHandler as handler } from "../src/covenant/contract.js";
 import { COVENANT_V1 } from "../src/covenant/destination.js";
 import { catchUp } from "../src/workers/covenant-watcher.js";
-import { SWAP_LOCKUP_CONTRACT_TYPE } from "@arkade-os/swap/protocol";
+import { SWAP_LOCKUP_CONTRACT_KIND, SWAP_LOCKUP_CONTRACT_TYPE } from "@arkade-os/swap/protocol";
 import {
   activeCovenantFilters,
   retireFinishedCovenants,
@@ -501,12 +501,17 @@ describe("retireFinishedLockups", () => {
     });
   });
 
-  it("never touches a covenant destination", async () => {
-    const { manager, live } = fakeManager([row(scriptOf(7)), lockupRow(scriptOf(8))]);
+  it("retires an inactive unified lockup and leaves other Arkade contracts watched", async () => {
+    const { manager, live } = fakeManager([
+      row(scriptOf(7)),
+      lockupRow(scriptOf(8)),
+      { ...lockupRow(scriptOf(9)), type: "arkade", metadata: { kind: SWAP_LOCKUP_CONTRACT_KIND } },
+      { ...lockupRow(scriptOf(10)), type: "arkade" },
+    ]);
 
     await retireFinishedLockups(swapsWith([]), manager);
 
-    expect(live()).toEqual([scriptOf(7)]);
+    expect(live()).toEqual([scriptOf(7), scriptOf(10)]);
   });
 });
 

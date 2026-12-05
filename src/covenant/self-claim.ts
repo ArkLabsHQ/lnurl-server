@@ -1,10 +1,6 @@
-// Server-side push of the lockup's `nonInteractiveClaim` leaf:
-// operator + an emulator key tweaked by `enforcePayTo(receiverPkScript)`, gated on
-// the preimage we generated. We hold neither signing key, so we cannot redirect it.
-//
-// NOT the collaborative `claim` leaf: that one is a bare preimage + receiver +
-// operator multisig with no output constraint, so spending it would make this
-// server custodial for every in-flight swap.
+// The nonInteractiveClaim leaf lets this server spend with the preimage and
+// operator signature while enforcing payment to the registered receiver.
+// Legacy VHTLCv2 lockups use the emulator for the same payout constraint.
 
 import { base64, hex } from "@scure/base";
 import { RawWitness } from "@scure/btc-signer";
@@ -18,20 +14,21 @@ import {
   RestIndexerProvider,
   Transaction,
   attachPrevArkTxs,
+  arkade,
   buildOffchainTx,
   setArkPsbtField,
   type ArkProvider,
   type IndexerProvider,
-  type VHTLC,
   type VirtualCoin,
 } from "@arkade-os/sdk";
 import { LOCKTIME_THRESHOLD } from "@arkade-os/swap/protocol";
 import { createLogger, type Logger } from "../logger.js";
+import type { SelfClaimScript } from "./self-claim-codec.js";
 
 export interface SelfClaimRegistration {
   swapId: string;
   /** From `deriveLightningReceive`; also the source of the payout script. */
-  script: InstanceType<typeof VHTLC.ScriptV2>;
+  script: SelfClaimScript;
   /** The quote's `to_amount`, sats — the lockup must carry at least this. */
   expectedAmount: number;
 }
@@ -90,16 +87,41 @@ async function observedPayout(
 /** The lockup's whole history, spent included — where a claim that landed is visible. Needs no
  *  emulator and no key, so a claim by anyone is as observable as our own. */
 export async function observeLockupPayout(
-  script: InstanceType<typeof VHTLC.ScriptV2>,
+  script: SelfClaimScript,
   indexer: IndexerProvider,
 ): Promise<string | undefined> {
   const { vtxos } = await indexer.getVtxos({ scripts: [hex.encode(script.pkScript)] });
-  return observedPayout(script.options.nonInteractiveParameters?.receiverPkScript, vtxos, indexer);
+  return observedLockupSpend(script, vtxos, indexer);
+}
+
+type UnifiedScript = InstanceType<typeof arkade.ArkadeProgramScript>;
+
+function unifiedClaimTerms(script: UnifiedScript) {
+  const { receiverScript, minClaimSat, refundLocktime } = script.args;
+  if (!(receiverScript instanceof Uint8Array) || receiverScript.length !== 32 ||
+    (typeof refundLocktime !== "bigint" && typeof refundLocktime !== "number") ||
+    (typeof minClaimSat !== "bigint" && typeof minClaimSat !== "number")) {
+    throw new Error("invalid unified HTLC claim terms");
+  }
+  return { payTo: Uint8Array.of(0x51, 0x20, ...receiverScript), minimum: BigInt(minClaimSat), deadline: BigInt(refundLocktime) };
+}
+
+async function observedLockupSpend(script: SelfClaimScript, vtxos: readonly VirtualCoin[], indexer: IndexerProvider): Promise<string | undefined> {
+  if (!(script instanceof arkade.ArkadeProgramScript)) {
+    return observedPayout(script.options.nonInteractiveParameters?.receiverPkScript, vtxos, indexer);
+  }
+  const { payTo, minimum } = unifiedClaimTerms(script);
+  for (const coin of vtxos) {
+    if (BigInt(coin.value) < minimum || !coin.spentBy || !coin.arkTxId) continue;
+    const payout = await observedPayout(payTo, [coin], indexer);
+    if (payout) return payout;
+  }
+  return undefined;
 }
 
 export function createSelfClaimer(opts: {
   arkServerUrl: string;
-  emulatorUrl: string;
+  emulatorUrl?: string;
   arkProvider?: ArkProvider;
   indexer?: IndexerProvider;
   emulator?: EmulatorSubmit;
@@ -107,7 +129,7 @@ export function createSelfClaimer(opts: {
 }): SelfClaimer {
   const arkProvider = opts.arkProvider ?? new RestArkProvider(opts.arkServerUrl);
   const indexer = opts.indexer ?? new RestIndexerProvider(opts.arkServerUrl);
-  const emulator = opts.emulator ?? new RestEmulatorProvider(opts.emulatorUrl);
+  const emulator = opts.emulator ?? (opts.emulatorUrl ? new RestEmulatorProvider(opts.emulatorUrl) : undefined);
   const logger = opts.logger ?? createLogger();
   const registry = new Map<string, SelfClaimRegistration>();
 
@@ -122,14 +144,14 @@ export function createSelfClaimer(opts: {
       if (!reg) return { state: "skipped", reason: "unregistered" };
       // Publishing P inside the solver's live refund window risks losing the race and giving it
       // away for nothing. A height-typed locktime is not wall clock, so it gates nothing.
-      const deadline = reg.script.options.refundLocktime;
-      const lockupScript = hex.encode(reg.script.pkScript);
-      const payTo = reg.script.options.nonInteractiveParameters?.receiverPkScript;
-      const landedPayout = (): Promise<string | undefined> => observeLockupPayout(reg.script, indexer);
+      const { script } = reg;
+      const deadline = script instanceof arkade.ArkadeProgramScript ? unifiedClaimTerms(script).deadline : script.options.refundLocktime;
+      const lockupScript = hex.encode(script.pkScript);
+      const landedPayout = (): Promise<string | undefined> => observeLockupPayout(script, indexer);
       if (deadline >= BigInt(LOCKTIME_THRESHOLD) && BigInt(Math.floor(Date.now() / 1000)) >= deadline) {
         const { vtxos: ever } = await indexer.getVtxos({ scripts: [lockupScript] });
         // A claim that landed before the deadline still paid the user, however late we see it.
-        const paid = await observedPayout(payTo, ever, indexer);
+        const paid = await observedLockupSpend(script, ever, indexer);
         registry.delete(swapId);
         if (paid) return { state: "claimed", arkTxid: paid };
         return { state: "skipped", reason: "expired", funded: ever.length > 0 };
@@ -144,18 +166,47 @@ export function createSelfClaimer(opts: {
         registry.delete(swapId);
         return { state: "claimed", arkTxid: paid };
       }
+      if (script instanceof arkade.ArkadeProgramScript) {
+        const { payTo, minimum } = unifiedClaimTerms(script);
+        // The unified covenant enforces its quote minimum independently on
+        // each input, so dust at this address cannot participate in the claim.
+        const coin = vtxos.find((vtxo) => !vtxo.assets?.length && vtxo.value >= reg.expectedAmount && BigInt(vtxo.value) >= minimum);
+        if (!coin) {
+          const paid = await landedPayout();
+          if (!paid) return { state: "skipped", reason: "underfunded" };
+          registry.delete(swapId);
+          return { state: "claimed", arkTxid: paid };
+        }
+        const client = await arkade.Arkade.connect({ arkade: arkProvider, indexer });
+        const contract = new arkade.ArkadeContract(client, script.program, script.args, script.keys);
+        let arkTxid: string;
+        try {
+          const result = await contract.functions.nonInteractiveClaim!({ tapscript: [hex.decode(preimage)] })
+            .from(coin).to(payTo, BigInt(coin.value)).send();
+          arkTxid = result.txid;
+        } catch (error) {
+          const paid = await landedPayout().catch(() => undefined);
+          if (!paid) throw error;
+          arkTxid = paid;
+        }
+        registry.delete(swapId);
+        return { state: "claimed", arkTxid };
+      }
+
       // A sum, not one outpoint: `spendableOnly` dropped what is not live, and this one tx spends all the rest.
       const total = vtxos.reduce((sum, v) => sum + v.value, 0);
       if (total < reg.expectedAmount) return { state: "skipped", reason: "underfunded" };
+      if (!emulator) throw new Error("legacy Lightning lockup claim requires OFFLINE_EMULATOR_URL");
 
-      const [leaf, arkadeScript] = reg.script.nonInteractiveClaim();
+      const [leaf, arkadeScript] = script.nonInteractiveClaim();
+      const payTo = script.options.nonInteractiveParameters?.receiverPkScript;
       if (!payTo) throw new Error(`self-claim: registration for ${swapId} carries no nonInteractiveParameters`);
       const packet = EmulatorPacket.create(vtxos.map((_, vin) => ({ vin, script: arkadeScript, witness: RawWitness.encode([]) })));
       let stage = performance.now();
       const info = await arkProvider.getInfo();
       const infoMs = Math.round(performance.now() - stage);
       stage = performance.now();
-      const tapTree = reg.script.encode();
+      const tapTree = script.encode();
       // The covenant checks output[i] against input[i]: one payout per input, in order, packet last.
       const { arkTx, checkpoints } = buildOffchainTx(
         vtxos.map((v) => ({ txid: v.txid, vout: v.vout, value: v.value, tapLeafScript: leaf, tapTree })),

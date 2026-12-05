@@ -1,5 +1,5 @@
-import type { IContractManager } from "@arkade-os/sdk";
-import { SWAP_LOCKUP_CONTRACT_TYPE } from "@arkade-os/swap/protocol";
+import type { Contract, IContractManager } from "@arkade-os/sdk";
+import { SWAP_LOCKUP_CONTRACT_KIND, SWAP_LOCKUP_CONTRACT_TYPE } from "@arkade-os/swap/protocol";
 import type { SettlementStore } from "../settlement-store.js";
 import { COVENANT_CONTRACT_TYPE } from "../covenant/contract.js";
 import { startCatchUpLoop, type CatchUpLoop } from "./catch-up-loop.js";
@@ -59,10 +59,11 @@ async function retireOutside(
   active: Set<string>,
   rail: { name: string; unit: string },
   limit: number,
+  matches: (contract: Contract) => boolean = () => true,
 ): Promise<number> {
   if (limit <= 0) return 0;
   const live = await contracts.getContracts({ type, watch: [...LIVE_WATCH_STATES] });
-  const stale = live.filter((contract) => !active.has(contract.script));
+  const stale = live.filter((contract) => matches(contract) && !active.has(contract.script));
   if (stale.length > limit) console.log(`${rail.name} retirement: ${stale.length} to retire, ${limit} per pass`);
   let retired = 0;
   for (const contract of stale.slice(0, limit)) {
@@ -97,7 +98,11 @@ export async function retireFinishedLockups(
   limit = RETIRE_PER_PASS,
 ): Promise<number> {
   const active = new Set(swaps.listActiveLockupScripts());
-  return retireOutside(contracts, SWAP_LOCKUP_CONTRACT_TYPE, active, { name: "lockup", unit: "lockup" }, limit);
+  const rail = { name: "lockup", unit: "lockup" };
+  const legacy = await retireOutside(contracts, SWAP_LOCKUP_CONTRACT_TYPE, active, rail, limit);
+  const unified = await retireOutside(contracts, "arkade", active, rail, limit - legacy,
+    (contract) => contract.metadata?.kind === SWAP_LOCKUP_CONTRACT_KIND);
+  return legacy + unified;
 }
 
 /** The slice of the offline-swap store retirement needs; optional for a caller

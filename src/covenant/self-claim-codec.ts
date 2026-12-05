@@ -1,46 +1,55 @@
-import { VHTLCV2ContractHandler, type VHTLC } from "@arkade-os/sdk";
+import { arkade, VHTLCV2ContractHandler, type VHTLC } from "@arkade-os/sdk";
 import { MalformedRecordError } from "../errors.js";
 
-export interface SerializedSelfClaimV1 {
-  version: 1;
-  expectedAmount: number;
-  params: Record<string, string>;
+export type SelfClaimScript = InstanceType<typeof VHTLC.ScriptV2> | InstanceType<typeof arkade.ArkadeProgramScript>;
+
+export function selfClaimParams(script: SelfClaimScript): { version: 1 | 2; script: Record<string, string> } {
+  if (script instanceof arkade.ArkadeProgramScript) {
+    return { version: 2, script: arkade.serializeArkadeContractParams({ program: script.program, args: script.args, ...script.keys }) };
+  }
+  return { version: 1, script: VHTLCV2ContractHandler.serializeParams(script.options) };
 }
 
 export function serializeSelfClaim(
-  script: InstanceType<typeof VHTLC.ScriptV2>,
+  script: SelfClaimScript,
   expectedAmount: number,
 ): string {
   if (!Number.isSafeInteger(expectedAmount) || expectedAmount <= 0) {
     throw new Error("self-claim expectedAmount must be a positive safe integer");
   }
-  return JSON.stringify({
-    version: 1,
-    expectedAmount,
-    params: VHTLCV2ContractHandler.serializeParams(script.options),
-  } satisfies SerializedSelfClaimV1);
+  const { version, script: params } = selfClaimParams(script);
+  return JSON.stringify({ version, expectedAmount, params });
 }
 
-export function deserializeSelfClaim(encoded: string): {
-  script: InstanceType<typeof VHTLC.ScriptV2>;
-  expectedAmount: number;
-} {
+export function deserializeSelfClaim(encoded: string): ReturnType<typeof restoreSelfClaim> {
   let value: unknown;
   try { value = JSON.parse(encoded); } catch { throw new MalformedRecordError("invalid self-claim recovery JSON"); }
   if (!value || typeof value !== "object") throw new MalformedRecordError("invalid self-claim recovery object");
   const record = value as { version?: unknown; expectedAmount?: unknown; params?: unknown };
-  if (record.version !== 1) throw new MalformedRecordError("unsupported self-claim recovery version");
-  if (!Number.isSafeInteger(record.expectedAmount) || Number(record.expectedAmount) <= 0) {
+  return restoreSelfClaim(record.version, record.expectedAmount, record.params);
+}
+
+export function restoreSelfClaim(version: unknown, expectedAmount: unknown, params: unknown): {
+  script: SelfClaimScript;
+  expectedAmount: number;
+} {
+  if (version !== 1 && version !== 2) throw new MalformedRecordError("unsupported self-claim recovery version");
+  if (typeof expectedAmount !== "number" || !Number.isSafeInteger(expectedAmount) || expectedAmount <= 0) {
     throw new MalformedRecordError("invalid self-claim expectedAmount");
   }
-  if (!record.params || typeof record.params !== "object" || Array.isArray(record.params)) {
+  if (!params || typeof params !== "object" || Array.isArray(params)) {
     throw new MalformedRecordError("invalid self-claim parameters");
   }
-  for (const value of Object.values(record.params)) {
+  for (const value of Object.values(params)) {
     if (typeof value !== "string") throw new MalformedRecordError("invalid self-claim parameter value");
   }
+  const scriptParams = params as Record<string, string>;
+  if (version === 2) {
+    const { program, args, ...keys } = arkade.deserializeArkadeContractParams(scriptParams);
+    return { script: new arkade.ArkadeProgramScript(program, args, keys), expectedAmount };
+  }
   return {
-    script: VHTLCV2ContractHandler.createScript(record.params as Record<string, string>),
-    expectedAmount: Number(record.expectedAmount),
+    script: VHTLCV2ContractHandler.createScript(scriptParams),
+    expectedAmount,
   };
 }

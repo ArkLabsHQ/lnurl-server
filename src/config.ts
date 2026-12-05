@@ -59,19 +59,21 @@ interface OfflineReceiveCommon {
 
 type OfflineEndpoints = {
   arkServerUrl: string;
-  /** Emulator base URL — it co-signs the covenant claim leaf and the covenant rail's sweep. */
+  /** Emulator base URL for legacy Lightning claims and covenant destination sweeps. */
   emulatorUrl: string;
 };
 
 /** Server-orchestrated offline receive over the Arkade intents corridor. */
 export type OfflineReceiveConfig =
   | (OfflineReceiveCommon & OfflineEndpoints & {
-    enabled: true;
-    covenantDestinations: boolean;
-  })
-  | (OfflineReceiveCommon & OfflineEndpoints & {
-    enabled: false;
+    enabled: boolean;
     covenantDestinations: true;
+  })
+  | (OfflineReceiveCommon & {
+    enabled: true;
+    covenantDestinations: false;
+    arkServerUrl: string;
+    emulatorUrl?: string;
   })
   | (OfflineReceiveCommon & {
     enabled: false;
@@ -159,11 +161,11 @@ function rejectRemovedSolverConfig(env: Env): void {
     if (env[name] !== undefined) throw new ConfigError(`${name} has been removed; configure solver cards instead`);
   }
   for (const name of REMOVED_CLAIM_CONFIG) {
-    if (env[name] !== undefined) throw new ConfigError(`${name} has been removed; offline receive always claims itself through OFFLINE_EMULATOR_URL`);
+    if (env[name] !== undefined) throw new ConfigError(`${name} has been removed; offline receive always self-claims`);
   }
   // `true` is what offline receive always does; `false` would claim nothing.
   if (env.OFFLINE_SELF_CLAIM !== undefined && env.OFFLINE_SELF_CLAIM !== "true") {
-    throw new ConfigError("OFFLINE_SELF_CLAIM can only be true: offline receive always claims itself through OFFLINE_EMULATOR_URL");
+    throw new ConfigError("OFFLINE_SELF_CLAIM can only be true: offline receive always self-claims");
   }
 }
 
@@ -296,7 +298,7 @@ function buildFixedFloat(env: Env, dbPath: string | undefined, offlineReceive: O
     throw new ConfigError("token deposits need a file-backed DB_PATH: an order lost on restart is a payer's support case nobody can resolve");
   }
   if (!offlineReceive.enabled) {
-    throw new ConfigError("token deposits pay out over offline receive, which is not configured (ARK_SERVER_URL, OFFLINE_EMULATOR_URL, and solver cards)");
+    throw new ConfigError("token deposits require offline receive (ARK_SERVER_URL and solver configuration)");
   }
   const afftaxRaw = env.FIXEDFLOAT_AFFTAX;
   const afftax = afftaxRaw === undefined || afftaxRaw === "" ? undefined : Number(afftaxRaw);
@@ -375,23 +377,17 @@ function buildOfflineReceive(env: Env): OfflineReceiveConfig {
     throw new ConfigError("OFFLINE_COVENANT_RENEWAL_MNEMONIC requires OFFLINE_COVENANT_DESTINATIONS=true");
   }
   const anyOfflineSetting = hasCards || arkServerUrl || nostrSecretKey || emulatorUrl || covenantDestinations || rfqHttpUrl;
-  // The solver-mediated lightning rail. An emulator alone means it unless the
-  // covenant rail claimed the emulator: cards may then come from the admin database.
+  // Keep the existing emulator-based opt-in for deployments that load cards
+  // from the default registry or admin database.
   const offlineSwapRequested =
     hasCards || Boolean(rfqHttpUrl) || Boolean(nostrSecretKey) || (Boolean(emulatorUrl) && !covenantDestinations);
   if (anyOfflineSetting && !arkServerUrl) {
     throw new ConfigError("offline receive requires ARK_SERVER_URL; cards may come from env, file, or the admin database");
   }
-  if ((hasCards || nostrSecretKey || rfqHttpUrl) && !emulatorUrl) {
-    throw new ConfigError("offline receive requires OFFLINE_EMULATOR_URL (the emulator co-signs the covenant claim); cards may come from env, file, or the admin database");
-  }
   // A payer must never be handed an address nothing can sweep, and by then
   // their money is already at it.
   if (covenantDestinations && !emulatorUrl) {
     throw new ConfigError("OFFLINE_COVENANT_DESTINATIONS=true requires OFFLINE_EMULATOR_URL (the emulator co-signs the sweep)");
-  }
-  if (covenantDestinations && !(arkServerUrl && emulatorUrl)) {
-    throw new ConfigError("OFFLINE_COVENANT_DESTINATIONS=true requires ARK_SERVER_URL and OFFLINE_EMULATOR_URL (the covenant commits to their keys)");
   }
   const recoveryRaw = env.OFFLINE_COVENANT_RECOVERY_DELAY_SECONDS;
   // 512-second granularity, and 24h is not a multiple of it. Rejected here rather
@@ -418,11 +414,11 @@ function buildOfflineReceive(env: Env): OfflineReceiveConfig {
     ...(nostrSecretKey ? { nostrSecretKey } : {}),
     ...(rfqHttpUrl ? { rfqHttpUrl } : {}),
   };
-  if (!arkServerUrl || !emulatorUrl) return { ...common, enabled: false, covenantDestinations: false };
-  const endpoints = { arkServerUrl, emulatorUrl };
-  if (offlineSwapRequested) return { ...common, ...endpoints, enabled: true, covenantDestinations };
-  if (covenantDestinations) return { ...common, ...endpoints, enabled: false, covenantDestinations: true };
-  return { ...common, ...endpoints, enabled: false, covenantDestinations: false };
+  if (!arkServerUrl) return { ...common, enabled: false, covenantDestinations: false };
+  if (covenantDestinations && emulatorUrl) {
+    return { ...common, arkServerUrl, emulatorUrl, enabled: offlineSwapRequested, covenantDestinations: true };
+  }
+  return { ...common, arkServerUrl, emulatorUrl, enabled: offlineSwapRequested, covenantDestinations: false };
 }
 
 function parseTrustProxy(raw: string | undefined): number | boolean {

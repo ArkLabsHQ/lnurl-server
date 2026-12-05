@@ -7,7 +7,6 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import http from "node:http";
 import { randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { hex } from "@scure/base";
 import { generateMnemonic } from "@scure/bip39";
 import { wordlist } from "@scure/bip39/wordlists/english.js";
@@ -31,7 +30,7 @@ import { loadConfig } from "../../src/config.js";
 import { createCovenantSweeper, startCovenantSweeper, type CovenantSweeperHandle } from "../../src/workers/covenant-sweeper.js";
 import { startCovenantWatcher } from "../../src/workers/covenant-watcher.js";
 import {
-  ensureStack, pollUntil, faucet, nodeSqliteStorage, ARKD_URL, EMULATOR_URL, EXECUTOR_URL, EXECUTOR_ADMIN_URL,
+  ensureStack, enablePublicExecutorRegistry, pollUntil, faucet, nodeSqliteStorage, ARKD_URL, EMULATOR_URL, EXECUTOR_URL,
 } from "./support/regtest.js";
 
 const SETUP_TIMEOUT_MS = 30 * 60_000;
@@ -77,9 +76,8 @@ describe("e2e: onchain rail, boarded by the executor into a covenant destination
 
   beforeAll(async () => {
     await ensureStack();
+    await enablePublicExecutorRegistry();
     await pollUntil("executor up", () => executor.getInfo().then(() => true, () => false), 120_000);
-    const board_to = readFileSync(new URL("./support/board_to.json", import.meta.url), "utf8").replace(/\r\n/g, "\n");
-    expect((await new RestExecutorProvider(EXECUTOR_ADMIN_URL).registerTemplate(board_to)).id).toBe(BOARD_TO_TEMPLATE_ID);
 
     const identity = MnemonicIdentity.fromMnemonic(generateMnemonic(wordlist), { isMainnet: false });
     const wallet = await Wallet.create({
@@ -110,7 +108,7 @@ describe("e2e: onchain rail, boarded by the executor into a covenant destination
       unilateralExitDelay: Number(arkInfo.unilateralExitDelay),
       contracts,
     });
-    const deposits = createOnchainDeposits({
+    const deposits = await createOnchainDeposits({
       executor,
       network: networkFromArkadeInfo(arkInfo),
       keys: covenantDestinations.keys,

@@ -4,19 +4,20 @@ import http from "node:http";
 import { createHash } from "node:crypto";
 import { hex } from "@scure/base";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
-import { ArkAddress, toXOnly } from "@arkade-os/sdk";
+import { ripemd160 } from "@noble/hashes/legacy.js";
+import { ArkAddress, UnifiedHTLC, toXOnly } from "@arkade-os/sdk";
 import { createOfflineSwapCoordinator, type IntentSwapSettings, type OfflineSwapCreator } from "../src/services/offline-swaps.js";
-import { httpTransport, lightningReceiveContract, unilateralClaimDelay } from "@arkade-os/swap/protocol";
+import { httpTransport, unilateralClaimDelay, unilateralRefundDelay, unilateralRefundWithoutReceiverDelay } from "@arkade-os/swap/protocol";
+import { UNIFIED_HTLC_V1 } from "@arkade-os/swap/rfq-contract";
 import type { SolverCandidate } from "../src/services/solver-discovery.js";
 import { buildInvoice } from "./helpers/bolt11.js";
 import { solverCard } from "./fixtures/solver-cards.js";
 
-// Integration test of the real corridor creator against fake solver / emulator /
+// Integration test of the real corridor creator against fake solver and
 // operator services over real HTTP (repo style, no module mocks). The fake solver
 // derives the same covenant a real solver would, from the request's profile fields.
 
 const UNILATERAL_EXIT_DELAY = 86400;
-const emulatorPub = hex.encode(secp256k1.getPublicKey(secp256k1.utils.randomSecretKey(), true));
 const solverPub = hex.encode(secp256k1.getPublicKey(secp256k1.utils.randomSecretKey(), true));
 const operatorPub = hex.encode(secp256k1.getPublicKey(secp256k1.utils.randomSecretKey(), true));
 const rotatedOperatorPub = hex.encode(secp256k1.getPublicKey(secp256k1.utils.randomSecretKey(), true));
@@ -48,7 +49,7 @@ interface FakeSolver {
   baseUrl: string;
   requests: Record<string, any>[];
   statuses: Map<string, string>;
-  mode: { wrongHash?: boolean; fromAmountDelta?: number; toAmountDelta?: number; bogusLockup?: boolean; amountsAsStrings?: boolean; expired?: boolean; refundSoon?: boolean; invoiceExpirySeconds?: number; fractionalInvoice?: boolean };
+  mode: { wrongHash?: boolean; legacyQuote?: boolean; fromAmountDelta?: number; toAmountDelta?: number; bogusLockup?: boolean; amountsAsStrings?: boolean; expired?: boolean; refundSoon?: boolean; invoiceExpirySeconds?: number; fractionalInvoice?: boolean };
   /** Unix seconds the last quote was stamped at. */
   issuedAt?: number;
   close: () => Promise<void>;
@@ -76,22 +77,30 @@ async function startFakeSolver(netFeeSat = 1): Promise<FakeSolver> {
         timestamp: now,
         ...(mode.invoiceExpirySeconds ? { expirySeconds: mode.invoiceExpirySeconds } : {}),
       });
-      const script = lightningReceiveContract({
-        solverPubkey: toXOnly(hex.decode(solverPub), "solver"),
-        refundLocktime,
-        operatorPubkey: operatorXonly,
-        paymentHash: r.profile.payment_hash,
-        claimDelay: unilateralClaimDelay(UNILATERAL_EXIT_DELAY),
-        emulatorPubkey: toXOnly(hex.decode(emulatorPub), "emulator"),
-        solverRefundPkScript,
-        payoutPubkey: hex.decode(r.profile.payout_pubkey),
-        payoutPkScript: ArkAddress.decode(r.profile.payout_address).pkScript,
+      const claimDelay = unilateralClaimDelay(UNILATERAL_EXIT_DELAY);
+      const soloRefundDelay = Math.max(unilateralRefundWithoutReceiverDelay(claimDelay), 7680);
+      const seconds = (value: number) => ({ type: "seconds" as const, value: BigInt(value) });
+      const script = UnifiedHTLC.script({
+        rail: "arkade",
+        sender: toXOnly(hex.decode(solverPub), "solver"),
+        receiver: hex.decode(r.profile.payout_pubkey),
+        operatorKey: operatorXonly,
+        preimageHash: ripemd160(hex.decode(r.profile.payment_hash)),
+        refundLocktime: BigInt(refundLocktime),
+        claimDelay: seconds(claimDelay),
+        jointRefundDelay: seconds(unilateralRefundDelay(claimDelay)),
+        soloRefundDelay: seconds(soloRefundDelay),
+        senderScript: solverRefundPkScript.slice(2),
+        receiverScript: ArkAddress.decode(r.profile.payout_address).pkScript.slice(2),
+        minClaimSat: BigInt(to),
+        claimFeeCapSat: 0n,
       });
       const lockupAddress = mode.bogusLockup ? "tark1qbogus" : script.address("tark", operatorXonly).encode();
       res.end(
         JSON.stringify({
           v: 1,
           type: "rfq_quote",
+          ...(mode.legacyQuote ? {} : { contract_version: UNIFIED_HTLC_V1 }),
           rfq_id: r.rfq_id,
           pair: r.pair,
           from_amount: mode.amountsAsStrings
@@ -102,6 +111,8 @@ async function startFakeSolver(netFeeSat = 1): Promise<FakeSolver> {
           valid_until: validUntil,
           refund_locktime: refundLocktime,
           profile: {
+            amount: String(to),
+            refund_without_receiver_delay: soloRefundDelay,
             payment_hash: r.profile.payment_hash,
             invoice,
             solver_refund_pk_script: hex.encode(solverRefundPkScript),
@@ -128,7 +139,6 @@ async function startFakeSolver(netFeeSat = 1): Promise<FakeSolver> {
   return Object.assign(fake, { baseUrl, requests, statuses, mode, close }) as FakeSolver;
 }
 
-let emulator: { baseUrl: string; close: () => Promise<void> };
 let operator: { baseUrl: string; close: () => Promise<void> };
 let solver: FakeSolver;
 let creator: OfflineSwapCreator;
@@ -154,7 +164,6 @@ function candidate(name = "registry"): SolverCandidate {
 function swapSettings(overrides: Partial<IntentSwapSettings> = {}): IntentSwapSettings {
   return {
     discovery: { selectLightningReceive: () => [candidate()] },
-    emulatorUrl: emulator.baseUrl,
     arkServerUrl: operator.baseUrl,
     transportFactory: () => httpTransport(solver.baseUrl),
     ...overrides,
@@ -162,16 +171,7 @@ function swapSettings(overrides: Partial<IntentSwapSettings> = {}): IntentSwapSe
 }
 
 beforeAll(async () => {
-  [emulator, operator, solver] = await Promise.all([
-    serve((req, res) => {
-      res.setHeader("content-type", "application/json");
-      if (req.url === "/v1/info") {
-        res.end(JSON.stringify({ signerPubkey: emulatorPub }));
-      } else {
-        res.statusCode = 404;
-        res.end("{}");
-      }
-    }),
+  [operator, solver] = await Promise.all([
     serve((req, res) => {
       res.setHeader("content-type", "application/json");
       if (req.url === "/v1/info") {
@@ -187,7 +187,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await Promise.all([emulator.close(), operator.close(), solver.close()]);
+  await Promise.all([operator.close(), solver.close()]);
 });
 
 describe("createOfflineSwapCoordinator", () => {
@@ -237,7 +237,6 @@ describe("createOfflineSwapCoordinator", () => {
     const failover = await createOfflineSwapCoordinator({
       discovery: { selectLightningReceive: () => candidates },
       routing: { mode: "cost", preferFirst: preferredPubkey },
-      emulatorUrl: emulator.baseUrl,
       arkServerUrl: operator.baseUrl,
       transportFactory: (candidate) => {
         attempts.push(candidate.name);
@@ -256,7 +255,7 @@ describe("createOfflineSwapCoordinator", () => {
 
     const swap = await failover.create({ amountSat: 50, receiveAddress: RECEIVE, claimPublicKey: CLAIM_PUBKEY });
     expect(attempts).toEqual(["unavailable", "registry"]);
-    expect(swap.recovery).toMatchObject({ version: 1, solverName: "registry", solverPubkey: solverPub.slice(2), rfqId: swap.swapId });
+    expect(swap.recovery).toMatchObject({ version: 2, solverName: "registry", solverPubkey: solverPub.slice(2), rfqId: swap.swapId });
     await failover.close?.();
   });
 
@@ -276,6 +275,8 @@ describe("createOfflineSwapCoordinator", () => {
     expect(r.profile.payout_address).toBe(RECEIVE);
     expect(r.profile.payout_pubkey).toBe(CLAIM_PUBKEY.slice(2));
     expect(r.profile.claim_packet).toBeUndefined();
+    expect(r.contract_versions).toEqual([UNIFIED_HTLC_V1]);
+    expect(r.profile.emulator_pubkey).toBeUndefined();
     // The covenant derivation agrees with the solver's, so the quoted lockup passes.
     expect(swap.lockupAddress).toMatch(/^tark1/);
   });
@@ -483,18 +484,29 @@ describe("createOfflineSwapCoordinator", () => {
     }
   });
 
-  it("refuses a quote that prices this corridor in the asset-leg string form", async () => {
-    // `from_amount`/`to_amount` are sats-as-number on HTLC corridors and a
-    // decimal string only on arkade<->arkade asset legs, whose bigint range a
-    // JS number cannot hold. Coercing would lose precision silently, and
-    // comparing without coercing is worse: "50" !== 50 rejects a correct quote,
-    // and "9" > "10" is true.
+  it("accepts canonical string amounts in a unified quote", async () => {
     solver.mode.amountsAsStrings = true;
     try {
       await expect(creator.create({ amountSat: 50, receiveAddress: RECEIVE, claimPublicKey: CLAIM_PUBKEY }))
-        .rejects.toThrow(/sats/i);
+        .resolves.toMatchObject({ recovery: { expectedAmount: 49 } });
     } finally {
       solver.mode.amountsAsStrings = undefined;
+    }
+  });
+
+  it("refuses a quote without the requested contract version before registering a claim", async () => {
+    const register = vi.fn();
+    const current = await createOfflineSwapCoordinator(swapSettings({
+      selfClaimer: { register, claim: async () => ({ state: "skipped", reason: "unfunded" }) },
+    }));
+    solver.mode.legacyQuote = true;
+    try {
+      await expect(current.create({ amountSat: 50, receiveAddress: RECEIVE, claimPublicKey: CLAIM_PUBKEY }))
+        .rejects.toThrow(/did not quote unified-htlc-v1/);
+      expect(register).not.toHaveBeenCalled();
+    } finally {
+      solver.mode.legacyQuote = undefined;
+      await current.close?.();
     }
   });
 
@@ -566,7 +578,7 @@ describe("createOfflineSwapCoordinator", () => {
     const swap = await watched.create({ amountSat: 50, receiveAddress: RECEIVE, claimPublicKey: CLAIM_PUBKEY });
 
     expect(createContract).toHaveBeenCalledWith(expect.objectContaining({
-      type: "vhtlc-v2",
+      type: "arkade",
       address: swap.lockupAddress,
       script: hex.encode(ArkAddress.decode(swap.lockupAddress).pkScript),
     }));
