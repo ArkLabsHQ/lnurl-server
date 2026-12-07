@@ -19,7 +19,7 @@ const CONFIG: LnurlServiceConfig = { port: 0, baseUrl: "", minSendable: 1000, ma
 const DEST = new ArkAddress(secp256k1.utils.randomSecretKey(), secp256k1.utils.randomSecretKey(), "tark").encode();
 const DEST_SCRIPT = hex.encode(ArkAddress.decode(DEST).pkScript);
 
-function wireVtxo(opts: { txid: string; valueSat: number; createdAtSec: number; script?: string }) {
+function wireVtxo(opts: { txid: string; valueSat: number; createdAtSec: number; script?: string; isPreconfirmed?: boolean }) {
   return {
     outpoint: { txid: opts.txid, vout: 0 },
     amount: String(opts.valueSat),
@@ -27,7 +27,7 @@ function wireVtxo(opts: { txid: string; valueSat: number; createdAtSec: number; 
     script: opts.script ?? DEST_SCRIPT,
     isSpent: false,
     isSwept: false,
-    isPreconfirmed: true,
+    isPreconfirmed: opts.isPreconfirmed ?? true,
     commitmentTxids: [],
     spentBy: "",
     settledBy: "",
@@ -105,6 +105,21 @@ describe("settleDestinationPayments", () => {
 
     expect(await settleDestinationPayments(store, new RestIndexerProvider(indexerCtx.baseUrl))).toBe(0);
     expect(store.get("v1")!.settled).toBe(false);
+  });
+
+  it("never settles from a batch output, such as a renewal at the bound address", async () => {
+    const store = storeWith({ hash: "v1", amountMsat: 50_000 });
+    const createdAtSec = Math.floor(store.get("v1")!.createdAt / 1000);
+    const renewal = wireVtxo({ txid: randomBytes(32).toString("hex"), valueSat: 5_000, createdAtSec, isPreconfirmed: false });
+    const payment = wireVtxo({ txid: randomBytes(32).toString("hex"), valueSat: 50, createdAtSec });
+    indexerVtxos.push(renewal);
+
+    expect(await settleDestinationPayments(store, new RestIndexerProvider(indexerCtx.baseUrl))).toBe(0);
+    expect(store.get("v1")!.settled).toBe(false);
+
+    indexerVtxos.push(payment);
+    expect(await settleDestinationPayments(store, new RestIndexerProvider(indexerCtx.baseUrl))).toBe(1);
+    expect(store.get("v1")).toMatchObject({ settled: true, paymentReference: payment.outpoint.txid });
   });
 
   it("ignores payments older than the record (beyond clock-skew tolerance)", async () => {
@@ -366,7 +381,7 @@ describe("rails this watcher does not own", () => {
 describe("startArkadeWatcher", () => {
   /** The provider PARSED shape: injection bypasses RestIndexerProvider. */
   const arrival = (script: string, value: number, createdAt: number) =>
-    ({ txid: randomBytes(32).toString("hex"), vout: 0, value, createdAt: new Date(createdAt), script });
+    ({ txid: randomBytes(32).toString("hex"), vout: 0, value, createdAt: new Date(createdAt), script, isPreconfirmed: true });
 
   /** Records what was watched; emits the watch-only shape: script, no contract. */
   function fakeContracts() {
@@ -444,7 +459,7 @@ describe("startArkadeWatcher", () => {
 
 describe("startArkadeWatcher watch()", () => {
   const arrival = (script: string, value: number, createdAt: number) =>
-    ({ txid: randomBytes(32).toString("hex"), vout: 0, value, createdAt: new Date(createdAt), script });
+    ({ txid: randomBytes(32).toString("hex"), vout: 0, value, createdAt: new Date(createdAt), script, isPreconfirmed: true });
 
   it("registers a destination as it is issued, ahead of the resync", async () => {
     const store = storeWith({ hash: "h1", amountMsat: 50_000 });
