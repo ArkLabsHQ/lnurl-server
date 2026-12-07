@@ -84,7 +84,7 @@ async function payer(value = 1000) {
   const tx = previous(script.pkScript, value, 2);
   const input: ExtendedVirtualCoin = {
     ...coin, txid: tx.id, value, script: hex.encode(script.pkScript), assets: [],
-    tapTree: script.encode(), intentTapLeafScript: script.leaves[0]!, forfeitTapLeafScript: script.leaves[0]!,
+    tapTree: script.encode(), proofTapLeafScript: script.leaves[0]!, forfeitTapLeafScript: script.leaves[0]!,
   };
   const wallet = {
     identity, getAddress: vi.fn(async () => script.address("tark", params.serverPubkey).encode()),
@@ -114,10 +114,10 @@ describe("permissionless covenant renewal", () => {
       env.handler.mock.calls[0]![4].cosigners_public_keys[0], `${coin.txid}:${coin.vout}`,
     ]);
     const [,,signer,,,session] = env.handler.mock.calls[0]!;
-    expect(signer.signerSession()).toBe(session);
-    expect(await signer.sign(proof, [1])).toBe(proof);
+    expect(signer!.signerSession()).toBe(session);
+    expect(await signer!.sign(proof, [1])).toBe(proof);
     expect(env.handler.mock.calls[0]![1][0]).toMatchObject({
-      intentTapLeafScript: compiled.functionByName("renew")!.tapLeafScript,
+      proofTapLeafScript: compiled.functionByName("renew")!.tapLeafScript,
       forfeitTapLeafScript: compiled.functionByName("renew")!.tapLeafScript,
     });
     expect(env.returned).toHaveBeenCalledOnce();
@@ -178,7 +178,7 @@ describe("permissionless covenant renewal", () => {
     expect(Intent.fee(proof)).toBe(30);
     expect(proof.getInput(1).tapScriptSig).toBeUndefined();
     expect(proof.getInput(2).tapScriptSig).toHaveLength(1);
-    const signer = env.handler.mock.calls[0]![2];
+    const signer = env.handler.mock.calls[0]![2]!;
     const forfeit = new Transaction({ allowUnknownOutputs: true });
     forfeit.addInput({ txid: sponsor.input.txid, index: 0, witnessUtxo: { script: hex.decode(sponsor.input.script), amount: 1000n }, tapLeafScript: [sponsor.input.forfeitTapLeafScript] });
     forfeit.addOutput({ script: compiled.pkScript, amount: 1000n });
@@ -363,7 +363,7 @@ describe("permissionless covenant renewal", () => {
     const returnedCovenant = base64.encode(covenantForfeit.toPSBT());
     const omittedSponsor = base64.encode(sponsorForfeit.toPSBT());
     env.join.mockImplementation(async () => {
-      const batchEmulator = env.handler.mock.calls[0]![7];
+      const batchEmulator = env.handler.mock.calls[0]![7]!;
       env.emulator.submitFinalization.mockResolvedValue({ signedForfeits: [returnedCovenant], signedCommitmentTx: null });
       const result = await batchEmulator.submitFinalization(
         { proof: env.emulator.submitIntent.mock.calls[0]![0].proof, message: env.handler.mock.calls[0]![4] },

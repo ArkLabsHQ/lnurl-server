@@ -52,8 +52,6 @@ jobs:
         if: failure()
         run: |
           docker ps || true
-          echo "=== solver admin overview ==="; curl -s http://localhost:8788/api/overview || true
-          echo "=== solver swaps ==="; curl -s http://localhost:8788/api/swaps || true
           echo "=== solver DBs ==="
           docker cp test/e2e/support/dump-solver-db.js intent-solver:/tmp/dump.js || true
           docker exec intent-solver node /tmp/dump.js || true
