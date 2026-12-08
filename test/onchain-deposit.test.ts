@@ -1,13 +1,14 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+import { readFileSync } from "node:fs";
 import { hex } from "@scure/base";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
-import { ExecutorContractHandler, getNetwork, timelockToSequence } from "@arkade-os/sdk";
+import { ExecutorContractHandler, ExecutorRequestError, getNetwork, timelockToSequence } from "@arkade-os/sdk";
+import { BOARDING_ARTIFACT } from "./e2e/support/boarding-artifact.js";
 import {
   BOARD_TO_TEMPLATE_ID,
   BOARDING_MARGIN_MS,
   DEPOSIT_LIFETIME_MS,
   createOnchainDeposits,
-  depositScript,
   type OnchainDepositTerms,
 } from "../src/covenant/onchain-deposit.js";
 
@@ -39,36 +40,69 @@ const terms: OnchainDepositTerms = {
   operatorPubkey: hex.encode(operator.subarray(1)),
   emulatorPubkey: hex.encode(emulator),
 };
+const stock = readFileSync(new URL("./e2e/support/sdk-board.json", import.meta.url), "utf8");
+const boardTo = readFileSync(new URL("./e2e/support/board_to.json", import.meta.url), "utf8");
+const template = { id: BOARD_TO_TEMPLATE_ID, document: boardTo, status: "active", artifactIds: [], params: [], type: "proof" };
 
-const deposits = (registered: (variables: Record<string, string>) => string, now = 1_000_000) => {
+const deposits = (registered: (variables: Record<string, string>) => string) => {
   const calls: { variables: Record<string, string>; expiresAt?: number }[] = [];
-  const issuer = createOnchainDeposits({
-    executor: {
-      registerDelegation: async (templateId, variables, options) => {
-        expect(templateId).toBe(BOARD_TO_TEMPLATE_ID);
-        calls.push({ variables, ...(options?.expiresAt !== undefined ? { expiresAt: options.expiresAt } : {}) });
-        return { id: 1, inputs: [{ name: "deposit", onchain: true, script: registered(variables), address: "" }], status: "active", templateId, variables };
-      },
+  const executor: Parameters<typeof createOnchainDeposits>[0]["executor"] = {
+    getArtifact: async (id) => ({ id, document: JSON.stringify(BOARDING_ARTIFACT) }),
+    getTemplate: async (id) => ({ ...template, id, document: id === BOARD_TO_TEMPLATE_ID ? boardTo : stock }),
+    registerTemplate: vi.fn(async () => template),
+    registerDelegation: async (templateId, variables, options) => {
+      expect(templateId).toBe(BOARD_TO_TEMPLATE_ID);
+      calls.push({ variables, ...(options?.expiresAt !== undefined ? { expiresAt: options.expiresAt } : {}) });
+      return {
+        id: 1,
+        inputs: [{ name: "deposit", onchain: true, script: registered(variables), address: sdkScript("boarding").onchainAddress(getNetwork("mutinynet")) }],
+        status: "active", templateId, variables,
+      };
     },
+  };
+  const issuer = () => createOnchainDeposits({
+    executor,
     network: getNetwork("mutinynet"),
     keys: async () => ({ serverPubkey: operator, emulatorPubkey: emulator }),
     boardingExitDelay: 604_672n,
     maxFeeSats: 500,
-    now: () => now,
+    now: () => 1_000_000,
   });
-  return { issuer, calls };
+  return { issuer, calls, executor };
 };
+const boardingScript = hex.encode(sdkScript("boarding").pkScript);
 
 describe("onchain deposits", () => {
-  it("board_to into the renewal program is the SDK's own boarding contract", () => {
-    expect(hex.encode(depositScript(terms).pkScript)).toBe(hex.encode(sdkScript("boarding").pkScript));
+  it("registers the SDK boarding template with only the LNURL destination binding changed", async () => {
+    const { issuer, executor } = deposits(() => boardingScript);
+    executor.getTemplate = async (id) => {
+      if (id === BOARD_TO_TEMPLATE_ID) throw new ExecutorRequestError("missing", 404);
+      return { ...template, id, document: stock };
+    };
+    await issuer();
+    expect(executor.registerTemplate).toHaveBeenCalledOnce();
+    expect(executor.registerTemplate).toHaveBeenCalledWith(
+      JSON.parse(boardTo),
+      { signal: expect.any(AbortSignal) },
+    );
   });
 
-  it("registers the deposit and hands out the address the executor watches", async () => {
-    const { issuer, calls } = deposits(() => hex.encode(depositScript(terms).pkScript));
-    const deposit = await issuer.issue({ owner: hex.encode(owner), covenantScript, watchMs: 604_800_000 });
+  it("refuses a substituted SDK artifact before it can register deposits", async () => {
+    const { issuer, executor } = deposits(() => boardingScript);
+    executor.getArtifact = async (id) => ({
+      id,
+      document: JSON.stringify({ ...BOARDING_ARTIFACT, contractName: "Different" }),
+    });
+    await expect(issuer()).rejects.toThrow(/different SDK boarding artifact/);
+    expect(executor.registerTemplate).not.toHaveBeenCalled();
+  });
+
+  it("hands out the same address the SDK derives and the executor watches", async () => {
+    const { issuer, calls, executor } = deposits(() => boardingScript);
+    const deposit = await (await issuer()).issue({ owner: hex.encode(owner), covenantScript, watchMs: 604_800_000 });
+    expect(executor.registerTemplate).not.toHaveBeenCalled();
     expect(deposit.terms).toEqual(terms);
-    expect(deposit.address).toBe(depositScript(terms).onchainAddress(getNetwork("mutinynet")));
+    expect(deposit.address).toBe(sdkScript("boarding").onchainAddress(getNetwork("mutinynet")));
     expect(deposit.address.startsWith("tb1p")).toBe(true);
     expect(calls[0]!.variables).toEqual({
       owner: terms.owner,
@@ -82,14 +116,15 @@ describe("onchain deposits", () => {
 
   it("refuses a deposit the executor derives differently", async () => {
     const { issuer } = deposits(() => "5120" + "00".repeat(32));
-    await expect(issuer.issue({ owner: hex.encode(owner), covenantScript, watchMs: 604_800_000 })).rejects.toThrow(/not this deposit/);
+    await expect((await issuer()).issue({ owner: hex.encode(owner), covenantScript, watchMs: 604_800_000 })).rejects.toThrow(/watch for this deposit script/);
   });
 
   it("shortens the deadline to a watch window under the executor's idle expiry", async () => {
-    const { issuer, calls } = deposits(() => hex.encode(depositScript(terms).pkScript));
-    const deposit = await issuer.issue({ owner: hex.encode(owner), covenantScript, watchMs: 2 * 86_400_000 });
+    const { issuer, calls } = deposits(() => boardingScript);
+    const depositsForWindow = await issuer();
+    const deposit = await depositsForWindow.issue({ owner: hex.encode(owner), covenantScript, watchMs: 2 * 86_400_000 });
     expect(calls[0]!.expiresAt).toBe(Math.floor((1_000_000 + 2 * 86_400_000) / 1000));
     expect(deposit.payBy).toBe(1_000_000 + 86_400_000);
-    await expect(issuer.issue({ owner: hex.encode(owner), covenantScript, watchMs: BOARDING_MARGIN_MS })).rejects.toThrow(/no time/);
+    await expect(depositsForWindow.issue({ owner: hex.encode(owner), covenantScript, watchMs: BOARDING_MARGIN_MS })).rejects.toThrow(/no time/);
   });
 });
