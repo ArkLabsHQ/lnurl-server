@@ -153,8 +153,6 @@ export interface ServerRailCaps {
   arkServerUrl?: string;
   /** A covenant destination provider is wired. */
   covenantDestinations: boolean;
-  /** Onchain deposits are wired, boarding into covenant destinations. */
-  onchainDeposits?: boolean;
   network?: Network;
   arkadeSigner?: string;
   nativeAssetReceipts?: boolean;
@@ -498,7 +496,7 @@ function withSolverRange(
  *  range must move the next payRequest. Unknown discovery state (none injected, e.g.
  *  unit scope) assumes ready; the coordinator still fails loudly per request. */
 export function currentRailCaps(wiring: Pick<ServerDeps,
-  "offlineSwapCreator" | "covenantDestinations" | "onchainDeposits" | "solverDiscovery" | "arkServerUrl" | "railLimits" | "arkDustSat" | "onchainMinSat" | "fixedFloat" | "network" | "arkadeSigner"
+  "offlineSwapCreator" | "covenantDestinations" | "solverDiscovery" | "arkServerUrl" | "railLimits" | "arkDustSat" | "onchainMinSat" | "fixedFloat" | "network" | "arkadeSigner"
 > = {}): ServerRailCaps {
   const discoveryStatus = wiring.solverDiscovery?.status();
   // Dust last: it is the protocol's floor, so it must survive whatever the
@@ -513,7 +511,6 @@ export function currentRailCaps(wiring: Pick<ServerDeps,
     ...(discoveryStatus?.reason ? { discoveryReason: discoveryStatus.reason } : {}),
     ...(wiring.arkServerUrl ? { arkServerUrl: wiring.arkServerUrl } : {}),
     covenantDestinations: Boolean(wiring.covenantDestinations),
-    ...(wiring.onchainDeposits ? { onchainDeposits: true } : {}),
     nativeAssetReceipts: wiring.covenantDestinations?.assetReceipts === true,
     ...(wiring.network ? { network: wiring.network } : {}),
     ...(wiring.arkadeSigner ? { arkadeSigner: wiring.arkadeSigner } : {}),
@@ -639,10 +636,9 @@ export function advertisedRailOptions(address: RailAddress, caps?: ServerRailCap
   // so stating it on every healthy option would be noise. `verifiable` is always
   // stated, since absent means unknown: arkade answers with verify only for a covenant destination.
   const arkadeVerifiable = states.get("covenant")?.available === true;
-  const onchainVerifiable = arkadeVerifiable && caps.onchainDeposits === true;
   if (lightning.offer) options.push({ id: "lightning", type: "lightning", verifiable: true, ...(lightning.available ? {} : { available: false }) });
   if (arkadeReady) options.push({ id: "arkade", type: "arkade", verifiable: arkadeVerifiable, ...(arkadeState.available ? {} : { available: false }) });
-  if (onchainReady) options.push({ id: "onchain", type: "onchain", verifiable: onchainVerifiable, ...(onchainState.available ? {} : { available: false }) });
+  if (onchainReady) options.push({ id: "onchain", type: "onchain", verifiable: false, ...(onchainState.available ? {} : { available: false }) });
   const withCaip = (opts: PaymentOption[]): PaymentOption[] => network === undefined
     ? opts
     : opts.map((option) => isRailType(option.type) ? { ...option, caip19Id: caip19Id(option.type, network) } : option);

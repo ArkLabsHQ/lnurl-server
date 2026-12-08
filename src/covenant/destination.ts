@@ -158,7 +158,7 @@ export function createCovenantDestinationProvider(opts: {
    *  concurrent derivation with it, and those share the offline-quote slots. */
   requestTimeoutMs?: number;
   now?: () => number;
-}): CovenantDestinationProvider & { keys(): Promise<{ serverPubkey: Uint8Array; emulatorPubkey: Uint8Array }> } {
+}): CovenantDestinationProvider {
   const recoveryDelaySeconds = opts.recoveryDelaySeconds ?? opts.unilateralExitDelay;
   if (recoveryDelaySeconds === undefined) {
     throw new Error("covenant destinations require recoveryDelaySeconds or arkd's unilateral exit delay from /v1/info");
@@ -208,7 +208,6 @@ export function createCovenantDestinationProvider(opts: {
 
   return {
     ...(opts.contracts ? { assetReceipts: true as const } : {}),
-    keys: context,
     async derive(address) {
       const { serverPubkey, emulatorPubkey } = await context();
       const preimage = checkedPreimage(opts.entropy ?? randomEntropy);
@@ -252,7 +251,7 @@ export const toXOnly = (key: Uint8Array): Uint8Array => {
 
 /** The cosigner derivation takes a compressed key; a wrong length would tweak into
  *  a cosigner nothing can sign for, and only the refused sweep would say so. */
-export const toCompressed = (key: Uint8Array): Uint8Array => {
+const toCompressed = (key: Uint8Array): Uint8Array => {
   if (key.length === 33) return key;
   if (key.length === 32) return Uint8Array.from([0x02, ...key]);
   throw new Error(`expected a 32- or 33-byte key, got ${key.length} bytes`);

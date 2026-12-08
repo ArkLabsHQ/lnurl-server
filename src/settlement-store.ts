@@ -2,7 +2,6 @@ import type { Db } from "./db/connection.js";
 import { ArkAddress, type Outpoint } from "@arkade-os/sdk";
 import type { QuotedAmount } from "./quote-provider.js";
 import { ARKADE_ASSET_OPTION_PREFIX } from "./arkade-assets.js";
-import type { OnchainDepositTerms } from "./covenant/onchain-deposit.js";
 
 const destinationKey = (destination: string): string => {
   try { return Buffer.from(ArkAddress.decode(destination).pkScript).toString("hex"); }
@@ -45,8 +44,6 @@ export interface SettlementRecord {
    *  payment against it — without it an under-payment would flip settled just the same. */
   amountMsat: number | null;
   arkadeAssetAmount?: string;
-  /** The deposit an onchain payment boards from, into `covenantScript`. */
-  onchainDeposit?: OnchainDepositTerms;
   /** Set on destination records with a per-payment covenant address; null for the
    *  static-address shape and for lightning. @see covenant/destination.ts */
   covenantScript: string | null;
@@ -89,8 +86,6 @@ export interface PendingDestination {
   /** hex pkScript of this record's own destination. Present makes attribution exact:
    *  a VTXO there belongs to this record and to no other. */
   covenantScript: string | null;
-  /** Boarding fee an onchain deposit may lose on its way to `covenantScript`; the receiver bears it. */
-  feeAllowanceMsat?: number;
 }
 
 /** A lapsed covenant destination, and the next page's keyset: `covenantScript` is
@@ -112,7 +107,6 @@ export interface NewSettlement {
   amountMsat?: number;
   arkadeAssetAmount?: string;
   covenantScript?: string;
-  onchainDeposit?: OnchainDepositTerms;
   quote?: QuotedAmount;
   comment?: string;
   addressId?: number;
@@ -239,7 +233,6 @@ export class MemorySettlementStore implements SettlementStore {
       amountMsat: rec.amountMsat ?? null,
       ...(rec.arkadeAssetAmount ? { arkadeAssetAmount: rec.arkadeAssetAmount } : {}),
       covenantScript: rec.covenantScript ?? null,
-      ...(rec.onchainDeposit ? { onchainDeposit: rec.onchainDeposit } : {}),
       quote: rec.quote ?? null,
       comment: rec.comment ?? null,
       addressId: rec.addressId ?? null,
@@ -311,7 +304,6 @@ export class MemorySettlementStore implements SettlementStore {
       createdAt: r.createdAt,
       paymentOption: r.paymentOption,
       covenantScript: r.covenantScript,
-      ...(r.onchainDeposit ? { feeAllowanceMsat: r.onchainDeposit.maxFee * 1000 } : {}),
     };
   }
 
@@ -470,7 +462,6 @@ interface SettlementRow {
   amount_msat: number | null;
   arkade_asset_amount: string | null;
   covenant_script: string | null;
-  onchain_deposit: string | null;
   quote_json: string | null;
   comment: string | null;
   address_id: number | null;
@@ -495,7 +486,7 @@ export class DbSettlementStore implements SettlementStore {
     const at = this.now();
     const info = this.db
       .prepare(
-        "INSERT OR IGNORE INTO settlements (payment_hash, pr, session_id, settled, preimage, swap_id, payment_option, payment_destination, amount_msat, arkade_asset_amount, covenant_script, onchain_deposit, quote_json, comment, address_id, created_at, settled_at, updated_at, expires_at) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)",
+        "INSERT OR IGNORE INTO settlements (payment_hash, pr, session_id, settled, preimage, swap_id, payment_option, payment_destination, amount_msat, arkade_asset_amount, covenant_script, quote_json, comment, address_id, created_at, settled_at, updated_at, expires_at) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)",
       )
       .run(
         rec.paymentHash,
@@ -508,7 +499,6 @@ export class DbSettlementStore implements SettlementStore {
         rec.amountMsat ?? null,
         rec.arkadeAssetAmount ?? null,
         rec.covenantScript ?? null,
-        rec.onchainDeposit ? JSON.stringify(rec.onchainDeposit) : null,
         rec.quote ? JSON.stringify(rec.quote) : null,
         rec.comment ?? null,
         rec.addressId ?? null,
@@ -571,7 +561,6 @@ export class DbSettlementStore implements SettlementStore {
       amountMsat: row.amount_msat ?? null,
       ...(row.arkade_asset_amount ? { arkadeAssetAmount: row.arkade_asset_amount } : {}),
       covenantScript: row.covenant_script ?? null,
-      ...(row.onchain_deposit ? { onchainDeposit: JSON.parse(row.onchain_deposit) as OnchainDepositTerms } : {}),
       quote: quoteOf(row.quote_json),
       comment: row.comment ?? null,
       addressId: row.address_id ?? null,
@@ -623,10 +612,10 @@ export class DbSettlementStore implements SettlementStore {
     // the single row it can return rather than driving the scan.
     const row = this.db
       .prepare(
-        "SELECT payment_hash, payment_destination, amount_msat, created_at, payment_option, covenant_script, onchain_deposit FROM settlements WHERE covenant_script = ? AND settled = 0 AND payment_option IS NOT NULL AND payment_option != 'lightning' AND payment_destination IS NOT NULL AND amount_msat IS NOT NULL AND created_at > ?",
+        "SELECT payment_hash, payment_destination, amount_msat, created_at, payment_option, covenant_script FROM settlements WHERE covenant_script = ? AND settled = 0 AND payment_option IS NOT NULL AND payment_option != 'lightning' AND payment_destination IS NOT NULL AND amount_msat IS NOT NULL AND created_at > ?",
       )
       .get(script, this.now() - this.destinationWatchMs) as unknown as
-      | { payment_hash: string; payment_destination: string; amount_msat: number; created_at: number; payment_option: string; covenant_script: string | null; onchain_deposit: string | null }
+      | { payment_hash: string; payment_destination: string; amount_msat: number; created_at: number; payment_option: string; covenant_script: string | null }
       | undefined;
     if (!row) return undefined;
     return {
@@ -636,7 +625,6 @@ export class DbSettlementStore implements SettlementStore {
       createdAt: row.created_at,
       paymentOption: row.payment_option,
       covenantScript: row.covenant_script,
-      ...(row.onchain_deposit ? { feeAllowanceMsat: (JSON.parse(row.onchain_deposit) as OnchainDepositTerms).maxFee * 1000 } : {}),
     };
   }
 

@@ -8,7 +8,6 @@ import { MemorySettlementStore } from "../src/settlement-store.js";
 import type { OfflineSwapCreator } from "../src/services/offline-swaps.js";
 import type { LnurlServiceConfig } from "../src/types/index.js";
 import type { CovenantDestinationProvider } from "../src/covenant/destination.js";
-import { BOARD_TO_TEMPLATE_ID, type OnchainDeposits } from "../src/covenant/onchain-deposit.js";
 
 const CONFIG: LnurlServiceConfig = { port: 0, baseUrl: "", minSendable: 1000, maxSendable: 100_000_000, invoiceTimeoutMs: 3000 };
 const ARK = "ark1qexampledestination";
@@ -25,7 +24,6 @@ function start(
   settlements?: MemorySettlementStore,
   offlineSwapCreator?: OfflineSwapCreator,
   covenantDestinations?: CovenantDestinationProvider,
-  onchainDeposits?: OnchainDeposits,
 ) {
   const server = http.createServer();
   return new Promise<{ baseUrl: string; close: () => Promise<void> }>((resolve) => {
@@ -35,7 +33,7 @@ function start(
         "request",
         createServer(
           { ...CONFIG, baseUrl: `http://127.0.0.1:${port}` },
-          { repos, ...(settlements ? { settlements } : {}), ...(offlineSwapCreator ? { offlineSwapCreator } : {}), ...(covenantDestinations ? { covenantDestinations } : {}), ...(onchainDeposits ? { onchainDeposits } : {}) },
+          { repos, ...(settlements ? { settlements } : {}), ...(offlineSwapCreator ? { offlineSwapCreator } : {}), ...(covenantDestinations ? { covenantDestinations } : {}) },
         ),
       );
       resolve({ baseUrl: `http://127.0.0.1:${port}`, close: () => new Promise<void>((r) => { server.closeAllConnections(); server.close(() => r()); }) });
@@ -220,54 +218,6 @@ describe("LUD-XX paymentOptions", () => {
 
     expect(cb).toMatchObject({ status: "OK", paymentOption: "onchain", paymentDestination: "tb1qboarding" });
     expect(cb.verify).toBeUndefined();
-  });
-
-  describe("with onchain deposits", () => {
-    const covenant = "5120" + "cd".repeat(32);
-    const terms = (program: string) => ({
-      templateId: BOARD_TO_TEMPLATE_ID, owner: CLAIMPK, boardingExitDelay: 4195485, program, maxFee: 500,
-      operatorPubkey: "11".repeat(32), emulatorPubkey: "02" + "22".repeat(32),
-    });
-    const withDeposits = async (issue: OnchainDeposits["issue"]) => {
-      const settlements = new MemorySettlementStore(60_000);
-      await ctx.close();
-      ctx = await start(repos, settlements, undefined, { derive: async () => ({ address: "tark1covenant", script: covenant }) }, { issue });
-      const { id } = addr("alice", true);
-      repos.addresses.setBoardingAddress(id, "tb1qboarding");
-      return settlements;
-    };
-    const callback = () => getJson(`${ctx.baseUrl}/.well-known/lnurlp/alice/callback?amount=50000&paymentOption=onchain`, "domain.com");
-
-    it("hands out a deposit that boards into a covenant destination, with verify", async () => {
-      const issued: unknown[] = [];
-      const settlements = await withDeposits(async (p) => {
-        issued.push(p);
-        return { address: "tb1pdeposit", terms: terms(p.covenantScript.slice(4)), payBy: 1_900_000_000_000 };
-      });
-
-      const meta = await getJson(`${ctx.baseUrl}/.well-known/lnurlp/alice`, "domain.com");
-      expect((meta.paymentOptions as { id: string; verifiable: boolean }[]).find((o) => o.id === "onchain")?.verifiable).toBe(true);
-      const cb = await callback();
-
-      expect(cb).toMatchObject({ status: "OK", paymentOption: "onchain", paymentDestination: "tb1pdeposit", expiresAt: 1_900_000_000 });
-      expect(String(cb.paymentURI)).toMatch(/^bitcoin:tb1pdeposit\?amount=/);
-      expect(String(cb.verify)).toMatch(/\/lnurl\/verify\/[0-9a-f]{32}$/);
-      expect(issued).toEqual([{ owner: CLAIMPK, covenantScript: covenant, watchMs: 604_800_000 }]);
-      expect(settlements.listRecent(10, { option: "onchain" })[0]).toMatchObject({
-        paymentDestination: "tb1pdeposit", covenantScript: covenant, amountMsat: 50_000, onchainDeposit: terms("cd".repeat(32)),
-      });
-    });
-
-    it("keeps the boarding address, without verify, when the executor refuses", async () => {
-      const settlements = await withDeposits(async () => { throw new Error("executor down"); });
-
-      const cb = await callback();
-
-      expect(cb).toMatchObject({ status: "OK", paymentOption: "onchain", paymentDestination: "tb1qboarding" });
-      expect(cb.verify).toBeUndefined();
-      expect(cb.expiresAt).toBeUndefined();
-      expect(settlements.listRecent(10, { option: "onchain" })[0]).toMatchObject({ covenantScript: null, paymentDestination: "tb1qboarding" });
-    });
   });
 
   it("keeps onchain off an address that registered no boarding address", async () => {

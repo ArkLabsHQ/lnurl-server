@@ -1,4 +1,0 @@
-services:
-  executor:
-    environment:
-      EXECUTOR_PUBLIC_REGISTRY: "true"
