@@ -77,7 +77,6 @@ describe("e2e: compiled covenant renewal and forwarding", () => {
       if (zeroFee) await setFees({ fees: { offchainInputFee: "0.0", onchainInputFee: "0.0", offchainOutputFee: "0.0", onchainOutputFee: "0.0" } });
       const paymentHash = `renew-e2e-${kind}`;
       const issued = kind.includes("asset") ? (await payer.assetManager.issue({ amount: 1000n })).assetId : undefined;
-      // issue() resolves before the payer's own store holds the issued coin, and send() selects from that store.
       if (issued) await pollUntil("issued asset spendable", async () =>
         (await payer.getSpendableVtxos()).some((v) => v.assets?.some((a) => a.assetId === issued)), 60_000);
       const assets = issued ? [{ assetId: issued, amount: 100n }] : [];
