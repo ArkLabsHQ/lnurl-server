@@ -5,8 +5,6 @@ import { DiscoveryService } from "../src/services/solver-discovery.js";
 import { legacyAssetSolverCard, legacyBtcSolverCard, nostrCard, nostrPointer, nostrSolver, registryIndex, solverCard } from "./fixtures/solver-cards.js";
 
 const registryUrl = "https://registry.test/bitcoin.json";
-// x-only; the covenant commits to an emulator key, so selection requires one.
-const EMULATOR = new Uint8Array(32).fill(7);
 const twentyDaysLater = () => 1_000_000 + 20 * 86_400_000;
 
 class CardStore {
@@ -44,9 +42,9 @@ describe("DiscoveryService", () => {
   it("matches receive-side limits when net is below a solver's payer-side minimum", async () => {
     const service = new DiscoveryService({ network: "bitcoin", registryUrls: [registryUrl], cardStore: new CardStore(), cacheStore: new CacheStore(), transportCards: null, fetchImpl: async (url) => response(url === registryUrl ? registryIndex(solverCard("registry", 30), Math.floor(Date.now() / 1000)) : solverCard("registry", 30)) });
     await service.refresh();
-    expect(service.selectLightningReceive(999, EMULATOR)).toEqual([]);
-    expect(service.selectLightningReceive(999, EMULATOR, "to").map(c => c.name)).toEqual(["registry"]);
-    expect(service.selectLightningReceive(1000001, EMULATOR, "to")).toEqual([]);
+    expect(service.selectLightningReceive(999)).toEqual([]);
+    expect(service.selectLightningReceive(999, "to").map(c => c.name)).toEqual(["registry"]);
+    expect(service.selectLightningReceive(1000001, "to")).toEqual([]);
   });
 
   it("atomically merges registry, database, and startup-file cards in fee order", async () => {
@@ -74,7 +72,7 @@ describe("DiscoveryService", () => {
     });
 
     await service.start();
-    expect(service.selectLightningReceive(10_000, EMULATOR).map((candidate) => candidate.name))
+    expect(service.selectLightningReceive(10_000).map((candidate) => candidate.name))
       .toEqual(["cheap", "backup", "registry"]);
     expect(service.status()).toMatchObject({ ready: true, candidateCount: 3, generation: 1 });
     service.stop();
@@ -92,11 +90,11 @@ describe("DiscoveryService", () => {
     });
 
     await service.start();
-    expect(service.selectLightningReceive(10_000, EMULATOR).map((candidate) => candidate.name)).toEqual(["registry"]);
+    expect(service.selectLightningReceive(10_000).map((candidate) => candidate.name)).toEqual(["registry"]);
     // The payer's side caps at 25_000 sats on this card.
-    expect(service.selectLightningReceive(25_001, EMULATOR)).toEqual([]);
+    expect(service.selectLightningReceive(25_001)).toEqual([]);
     // Below the payer-side floor.
-    expect(service.selectLightningReceive(999, EMULATOR)).toEqual([]);
+    expect(service.selectLightningReceive(999)).toEqual([]);
     service.stop();
   });
 
@@ -216,7 +214,7 @@ describe("DiscoveryService", () => {
     });
 
     await service.start();
-    expect(service.selectLightningReceive(10_000, EMULATOR)).toEqual([]);
+    expect(service.selectLightningReceive(10_000)).toEqual([]);
     service.stop();
   });
 
@@ -266,10 +264,10 @@ describe("DiscoveryService", () => {
       fetchImpl: async () => response(registryIndex(solverCard("registry", 30), 1_000)),
     });
     await service.start();
-    expect(service.selectLightningReceive(10_000, EMULATOR)).toHaveLength(1);
+    expect(service.selectLightningReceive(10_000)).toHaveLength(1);
     now += 7 * 86_400_000 + 1;
     expect(service.status().ready).toBe(false);
-    expect(service.selectLightningReceive(10_000, EMULATOR)).toEqual([]);
+    expect(service.selectLightningReceive(10_000)).toEqual([]);
     service.stop();
   });
 
@@ -352,7 +350,7 @@ describe("DiscoveryService", () => {
     });
 
     await service.start();
-    expect(service.selectLightningReceive(10_000, EMULATOR).map(({ source, sourceType }) => ({ source, sourceType })))
+    expect(service.selectLightningReceive(10_000).map(({ source, sourceType }) => ({ source, sourceType })))
       .toEqual([{ source: "db:1:pasted", sourceType: "local" }, { source: "file:cards.json:0", sourceType: "local" }]);
     expect(service.status()).toMatchObject({ ready: true, candidateCount: 2 });
     expect(cache.row?.url).toBe(registryUrl);
@@ -384,7 +382,7 @@ describe("DiscoveryService", () => {
     });
 
     await service.start();
-    expect(service.selectLightningReceive(10_000, EMULATOR).map(({ name, source }) => ({ name, source })))
+    expect(service.selectLightningReceive(10_000).map(({ name, source }) => ({ name, source })))
       .toEqual([{ name: "nostr-solver", source: registryUrl }]);
     expect(service.status().warnings).toEqual([expect.stringMatching(/index is stale/), expect.stringMatching(/1 market\(s\) held out/)]);
     expect(cache.row?.url).toBe(registryUrl);
@@ -402,7 +400,7 @@ describe("DiscoveryService", () => {
     });
 
     await service.start();
-    expect(service.selectLightningReceive(10_000, EMULATOR).map(({ source, sourceType }) => ({ source, sourceType })))
+    expect(service.selectLightningReceive(10_000).map(({ source, sourceType }) => ({ source, sourceType })))
       .toEqual([{ source: registryUrl, sourceType: "registry" }]);
     expect(cache.row?.url).toBe(registryUrl);
     service.stop();
@@ -422,7 +420,7 @@ describe("DiscoveryService", () => {
     });
 
     await service.start();
-    expect(service.selectLightningReceive(10_000, EMULATOR).map((candidate) => candidate.source)).toEqual([registryUrl]);
+    expect(service.selectLightningReceive(10_000).map((candidate) => candidate.source)).toEqual([registryUrl]);
     expect(fetched).toEqual([staleUrl, registryUrl]);
     service.stop();
   });
@@ -442,7 +440,7 @@ describe("DiscoveryService", () => {
     body = { invalid: true };
     await service.refresh();
     expect(service.status()).toMatchObject({ ready: true, candidateCount: 1, generation: 1 });
-    expect(service.selectLightningReceive(10_000, EMULATOR)[0]?.name).toBe("registry");
+    expect(service.selectLightningReceive(10_000)[0]?.name).toBe("registry");
     service.stop();
   });
 
@@ -523,7 +521,7 @@ describe("DiscoveryService", () => {
     });
 
     await service.start();
-    expect(service.selectLightningReceive(10_000, EMULATOR).find((candidate) => candidate.name === "nostr-solver"))
+    expect(service.selectLightningReceive(10_000).find((candidate) => candidate.name === "nostr-solver"))
       .toMatchObject({ source: registryUrl, sourceType: "registry", relays: ["wss://nostr.relay.test"] });
     expect(asked).toEqual([[[nostrSolver()], "bitcoin"]]);
     service.stop();
@@ -541,7 +539,7 @@ describe("DiscoveryService", () => {
     });
 
     await service.start();
-    expect(service.selectLightningReceive(10_000, EMULATOR).map(({ name, source }) => ({ name, source })))
+    expect(service.selectLightningReceive(10_000).map(({ name, source }) => ({ name, source })))
       .toEqual([{ name: "nostr-solver", source: "db:1:pointer" }]);
     // The admin API reports a pasted card active off this count.
     expect(service.status().sources).toEqual([expect.objectContaining({ source: "db:1:pointer", ok: true, marketCount: 1 })]);
@@ -600,7 +598,7 @@ describe("DiscoveryService", () => {
     await expect(service.refresh()).resolves.toBeUndefined();
     expect(attempted).toEqual([1, 2]);
     expect(service.status()).toMatchObject({ ready: true, generation: 2 });
-    expect(service.selectLightningReceive(10000, EMULATOR)[0]?.market.fee_bps).toBe(10);
+    expect(service.selectLightningReceive(10000)[0]?.market.fee_bps).toBe(10);
     expect(JSON.parse(cards.rows[0]!.cardJson).markets).toEqual(nostrCard(50).markets);
     expect(JSON.parse(cards.rows[1]!.cardJson).markets).toEqual(nostrCard(10).markets);
     expect(service.status().warnings).toContain(`db:1:row1: card write-back failed: ${message}`);
@@ -623,7 +621,7 @@ describe("DiscoveryService", () => {
     await expect(service.refresh()).resolves.toBeUndefined();
     expect(service.status()).toMatchObject({ ready: true, generation: 1 });
     expect(cards.rows[0]!.updatedAt).toBe(1);
-    expect(service.selectLightningReceive(10000, EMULATOR)[0]?.market.fee_bps).toBe(50);
+    expect(service.selectLightningReceive(10000)[0]?.market.fee_bps).toBe(50);
   });
 
   it("keeps the cards it has when Nostr cannot be read, and only warns", async () => {
@@ -639,7 +637,7 @@ describe("DiscoveryService", () => {
     });
 
     await service.start();
-    expect(service.selectLightningReceive(10_000, EMULATOR).map((candidate) => candidate.name)).toEqual(["cheap"]);
+    expect(service.selectLightningReceive(10_000).map((candidate) => candidate.name)).toEqual(["cheap"]);
     expect(service.status().warnings).toEqual([expect.stringMatching(/^db:.*: transport cards: every relay refused$/)]);
     service.stop();
   });
@@ -703,7 +701,7 @@ describe("DiscoveryService", () => {
     });
 
     await service.start();
-    expect(service.selectLightningReceive(10_000, EMULATOR).map((candidate) => candidate.relays)).toEqual([["wss://cheap.relay.test"]]);
+    expect(service.selectLightningReceive(10_000).map((candidate) => candidate.relays)).toEqual([["wss://cheap.relay.test"]]);
     expect(service.status().warnings).toContain("cheap: relay wss://10.0.0.5 refused: private host");
   });
 
@@ -715,7 +713,7 @@ describe("DiscoveryService", () => {
     });
 
     await service.start();
-    expect(service.selectLightningReceive(10_000, EMULATOR).map(({ name, source }) => ({ name, source })))
+    expect(service.selectLightningReceive(10_000).map(({ name, source }) => ({ name, source })))
       .toEqual([{ name: "nostr-solver", source: "file:cards.json:0" }]);
     service.stop();
   });

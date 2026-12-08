@@ -82,6 +82,12 @@ async function main(): Promise<void> {
     });
     const settlements = new DbSettlementStore(db, config.verifyTtlMs, undefined, config.destinationWatchMs);
     const off = config.offlineReceive;
+    if (!off.emulatorUrl) {
+      const { OfflineSwapStore } = await import("./offline-swap-store.js");
+      if (new OfflineSwapStore(db, config.verifyTtlMs).hasPendingLegacyClaims()) {
+        throw new ConfigError("pending legacy Lightning claims require OFFLINE_EMULATOR_URL");
+      }
+    }
     if (off.emulatorUrl) {
       const response = await probeBootEndpoint(`${off.emulatorUrl}/v1/info`, "emulator info endpoint");
       await response.body?.cancel();
@@ -176,7 +182,7 @@ async function main(): Promise<void> {
       offlineSwaps = new OfflineSwapStore(db, config.verifyTtlMs);
       const { createSelfClaimer } = await import("./covenant/self-claim.js");
       const selfClaimer = createSelfClaimer({ arkServerUrl: off.arkServerUrl, emulatorUrl: off.emulatorUrl, logger });
-      console.log(`offline self-claim: enabled (emulator=${off.emulatorUrl})`);
+      console.log(`offline self-claim: enabled (operator${off.emulatorUrl ? ", legacy emulator configured" : ""})`);
       const { httpTransport } = await import("@arkade-os/swap/protocol");
       offlineSwapCreator = await createOfflineSwapCoordinator({
         discovery,
@@ -185,7 +191,6 @@ async function main(): Promise<void> {
         } : {}),
         nostrSecretKey: off.nostrSecretKey,
         ...(off.rfqHttpUrl ? { transportFactory: () => httpTransport(off.rfqHttpUrl!) } : {}),
-        emulatorUrl: off.emulatorUrl,
         arkServerUrl: off.arkServerUrl,
         selfClaimer,
         ...(contracts ? { contracts } : {}),

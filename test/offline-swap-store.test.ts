@@ -71,13 +71,14 @@ describe("OfflineSwapStore", () => {
     let t = 1_000;
     const store = new OfflineSwapStore(db, 60_000, () => t);
     const settlements = new DbSettlementStore(db, 60_000, () => t);
-    const swap = (hash: string) => store.createAccepted({
+    const swap = (hash: string, version: 1 | 2 = 1) => store.createAccepted({
       paymentHash: hash, pr: "lnbc1", sessionId: "offline:1", preimage: "bb".repeat(32), amountMsat: 1_000,
-      recovery: { version: 1, solverName: "one", solverPubkey: "11".repeat(32), relays: ["wss://relay.example"], rfqId: `rfq-${hash}`, lockupAddress: "tark1", expectedAmount: 1, script: {} },
+      recovery: { version, solverName: "one", solverPubkey: "11".repeat(32), relays: ["wss://relay.example"], rfqId: `rfq-${hash}`, lockupAddress: "tark1", expectedAmount: 1, script: {} },
     });
     swap("expired");
     t = 30_000;
     swap("pending");
+    swap("unified", 2);
     swap("settled");
     store.markSettled("settled", "cc".repeat(32));
     settlements.create({ paymentHash: "relay", pr: "lnbc1", sessionId: "s" });
@@ -86,7 +87,10 @@ describe("OfflineSwapStore", () => {
     settlements.create({ paymentHash: "covenant", pr: "", sessionId: "s", paymentOption: "arkade", paymentDestination: "ark1y", amountMsat: 1_000, covenantScript: "5120aa" });
     t = 61_000;
 
-    expect(store.listPending().map((p) => p.paymentHash)).toEqual(["pending"]);
+    expect(store.listPending().map((p) => [p.paymentHash, p.recovery.version])).toEqual([["pending", 1], ["unified", 2]]);
+    expect(store.hasPendingLegacyClaims()).toBe(true);
+    store.markSettled("pending", "cc".repeat(32));
+    expect(store.hasPendingLegacyClaims()).toBe(false);
     db.close();
   });
 

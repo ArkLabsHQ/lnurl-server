@@ -14,9 +14,11 @@ import {
   getArkPsbtFields,
   scriptFromTapLeafScript,
   toXOnly,
+  UnifiedHTLC,
 } from "@arkade-os/sdk";
 import { createSelfClaimer, observeLockupPayout } from "../src/covenant/self-claim.js";
 import { lightningReceiveContract, unilateralClaimDelay } from "@arkade-os/swap/protocol";
+import { ripemd160 } from "@noble/hashes/legacy.js";
 
 // Against a fake Arkade operator + emulator over real HTTP, repo style. The fake
 // echoes, so what these prove is the tx WE build: leaf, destination, no signature.
@@ -181,7 +183,7 @@ function funded(opts: Parameters<typeof registered>[0] & { valueSat: number }) {
 }
 
 /** The lockup spent by an ark tx this server did not build, paying `to`. */
-function alreadySpent(r: ReturnType<typeof registered>, valueSat: number, to: { script: Uint8Array; amount: bigint }): string {
+function alreadySpent(r: { script: { pkScript: Uint8Array }; lockupScript: string }, valueSat: number, to: { script: Uint8Array; amount: bigint }): string {
   const { txid } = fundingTx(r.script.pkScript, valueSat);
   const checkpointId = hex.encode(randomBytes(32));
   const spend = new Transaction({ version: 3, allowUnknownOutputs: true });
@@ -432,6 +434,30 @@ describe("createSelfClaimer", () => {
 // What the poller reads: no registration, no emulator, no key.
 describe("observeLockupPayout", () => {
   const indexer = () => new RestIndexerProvider(ark.baseUrl);
+
+  it("proves a unified payout from a full-value input even when other deposits share the lockup", async () => {
+    const script = UnifiedHTLC.script({
+      rail: "arkade",
+      sender: solverXonly,
+      receiver: payoutXonly,
+      operatorKey: operatorXonly,
+      preimageHash: ripemd160(hex.decode(PAYMENT_HASH)),
+      refundLocktime: BigInt(REFUND_LOCKTIME),
+      claimDelay: { type: "seconds", value: 1024n },
+      jointRefundDelay: { type: "seconds", value: 1536n },
+      soloRefundDelay: { type: "seconds", value: 7680n },
+      senderScript: solverRefundPkScript.slice(2),
+      receiverScript: PAYOUT_PKSCRIPT.slice(2),
+      minClaimSat: 4900n,
+      claimFeeCapSat: 0n,
+    });
+    const lockup = { script, lockupScript: hex.encode(script.pkScript) };
+    alreadySpent(lockup, 200, { script: PAYOUT_PKSCRIPT, amount: 200n });
+    alreadySpent(lockup, 5_000, { script: ELSEWHERE_PKSCRIPT, amount: 5_000n });
+    expect(await observeLockupPayout(script, indexer())).toBeUndefined();
+    const payout = alreadySpent(lockup, 4_900, { script: PAYOUT_PKSCRIPT, amount: 4_900n });
+    expect(await observeLockupPayout(script, indexer())).toBe(payout);
+  });
 
   it("reports a payout pushed by someone else, keyed off the spend", async () => {
     const r = registered({ swapId: "swap-observed", expectedAmount: 4_900 });

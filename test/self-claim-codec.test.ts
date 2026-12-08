@@ -25,7 +25,7 @@ describe("self-claim recovery codec", () => {
   });
 
   it("rejects unsupported versions and malformed parameters", () => {
-    expect(() => deserializeSelfClaim(JSON.stringify({ version: 2, expectedAmount: 1, params: {} }))).toThrow(/version/);
+    expect(() => deserializeSelfClaim(JSON.stringify({ version: 3, expectedAmount: 1, params: {} }))).toThrow(/version/);
     expect(() => deserializeSelfClaim(JSON.stringify({ version: 1, expectedAmount: 0, params: {} }))).toThrow(/expectedAmount/);
   });
 });

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { ArkAddress, type IContractManager } from "@arkade-os/sdk";
-import { SWAP_LOCKUP_CONTRACT_TYPE } from "@arkade-os/swap/protocol";
+import { SWAP_LOCKUP_CONTRACT_KIND, SWAP_LOCKUP_CONTRACT_TYPE } from "@arkade-os/swap/protocol";
 import { hex } from "@scure/base";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { startLockupWatcher } from "../src/workers/lockup-watcher.js";
@@ -45,21 +45,21 @@ function fakeManager() {
       type,
       contractScript: script,
       vtxos: [{ txid: "lockup-tx", value: 4_999 }],
-      contract: { type: contractType, script, params: {}, address: "tark1x" },
+      contract: { type: contractType, script, params: {}, address: "tark1x", metadata: { kind: SWAP_LOCKUP_CONTRACT_KIND } },
       timestamp: Date.now(),
     });
   return { manager, push };
 }
 
 describe("startLockupWatcher", () => {
-  it("settles the instant the solver funds the lockup, with no interval to wait for", () => {
+  it.each([SWAP_LOCKUP_CONTRACT_TYPE, "arkade"])("triggers when a %s lockup receives funds", (contractType) => {
     const lockup = address();
     const { db, swaps } = storeWith([lockup]);
     const { manager, push } = fakeManager();
     const trigger = vi.fn();
 
     startLockupWatcher(manager, swaps, trigger);
-    push("vtxo_received", scriptOf(lockup));
+    push("vtxo_received", scriptOf(lockup), contractType);
 
     expect(trigger).toHaveBeenCalledTimes(1);
     expect(trigger).toHaveBeenCalledWith("00".repeat(32));

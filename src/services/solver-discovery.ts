@@ -64,11 +64,6 @@ async function readCapped(response: Awaited<ReturnType<FetchLike>>, max: number)
   return Buffer.concat(chunks).toString("utf8");
 }
 
-// A stand-in pin, because only a live request holds the covenant's emulator key:
-// every other clause of the SDK rule still decides, and a card pinning some other
-// key contributes no range rather than one we could not honour.
-const ANY_EMULATOR = new Uint8Array(32).fill(1);
-
 type CardStore = Pick<SolverCardsRepo, "listEnabled" | "replace">;
 type CacheStore = Pick<SolverRegistryCacheRepo, "get" | "put">;
 
@@ -220,12 +215,10 @@ export class DiscoveryService {
    * forms and additionally rejects a market whose base leg is not BTC, which a
    * corridor check alone cannot tell.
    *
-   * All candidates are filtered, not just the best, so the caller keeps its
-   * failover list. `emulatorPubkey` is required: the covenant commits to the
-   * emulator's key, so a quote from a deployment we have no key for could only
-   * fund a lockup nothing can claim.
+   * Keep all matching candidates for quote failover. The unified HTLC uses
+   * the operator key, so a legacy emulator pin does not restrict discovery.
    */
-  selectLightningReceive(amountSat: number, emulatorPubkey: Uint8Array, amountSide: "from" | "to" = "from"): SolverCandidate[] {
+  selectLightningReceive(amountSat: number, amountSide: "from" | "to" = "from"): SolverCandidate[] {
     if (!Number.isSafeInteger(amountSat) || amountSat <= 0) return [];
     const snapshot = this.snapshot;
     if (!snapshot || snapshot.expiresAt <= this.now()) return [];
@@ -234,8 +227,8 @@ export class DiscoveryService {
       const payer = sideLimits(candidate.market, "quote");
       if (!receive || !payer) return false;
       if (amountSide === "to" && (BigInt(amountSat) < receive.min || BigInt(amountSat) > receive.max)) return false;
-      // Preserve the SDK's corridor/key checks; the payer amount is unknown until a net quote returns.
-      return solverLightningRendezvous([candidate.market], amountSide === "to" ? Number(payer.min) : amountSat, emulatorPubkey) !== undefined;
+      // The payer amount is unknown until a net quote returns.
+      return solverLightningRendezvous([candidate.market], amountSide === "to" ? Number(payer.min) : amountSat) !== undefined;
     });
   }
 
@@ -271,7 +264,7 @@ export class DiscoveryService {
       const minSat = Number(payer.min);
       const maxSat = Number(payer.max);
       if (!Number.isSafeInteger(minSat) || !Number.isSafeInteger(maxSat)) continue;
-      if (solverLightningRendezvous([candidate.market], minSat, ANY_EMULATOR) === undefined) continue;
+      if (solverLightningRendezvous([candidate.market], minSat) === undefined) continue;
       bounds = bounds
         ? { minSat: Math.min(bounds.minSat, minSat), maxSat: Math.max(bounds.maxSat, maxSat) }
         : { minSat, maxSat };
