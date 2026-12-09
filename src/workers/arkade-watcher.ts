@@ -90,18 +90,25 @@ export async function settleDestinationPayments(
 
 /** Correlate one script's arrivals against its pending records. Shared address,
  *  so this is all there is: oldest record first, each VTXO assigned at most once,
- *  and an under-payment never flips anything. */
+ *  an under-payment never flips anything, and only an offchain transaction's
+ *  output counts as a payment. */
 function settleAtScript(
   store: SettlementStore,
   script: string,
   records: { paymentHash: string; amountMsat: number; createdAt: number }[],
-  vtxos: { txid: string; vout: number; value: number; createdAt: Date; assets?: readonly unknown[] }[],
+  vtxos: { txid: string; vout: number; value: number; createdAt: Date; isPreconfirmed?: boolean; assets?: readonly unknown[] }[],
 ): number {
   let settled = 0;
   const oldest = Math.min(...records.map((r) => r.createdAt));
   const arrivals = vtxos
     // Native asset transfers carry sats too, including at the same receive address.
     .filter((v) => !v.assets?.length)
+    // A payer's send is an offchain Arkade transaction, so what it pays arrives
+    // preconfirmed. A batch output never is: the wallet's own settle() and, at an
+    // Executor renewal contract, the renewals that happen while the app is closed.
+    // Either can cover the amount and settle a record nobody paid. arkd fixes the
+    // flag when the output is created, so a late pass reads what a prompt one did.
+    .filter((v) => v.isPreconfirmed === true)
     .filter((v) => v.createdAt.getTime() >= oldest - SETTLEMENT_SKEW_MS)
     // One transaction may pay several scripts, but cannot pay the same record twice.
     .filter((v) => !store.isReferenceUsed(v.txid, script))
