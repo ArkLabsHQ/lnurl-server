@@ -18,6 +18,7 @@ import { applyQuote, type PaymentQuote, type QuotedAmount } from "../../quote-pr
 import { ffOptionBounds, withTokenUnits } from "../../rails/fixedfloat/options.js";
 import { Strikes } from "../../rails/fixedfloat/client.js";
 import type { DerivedDestination } from "../../covenant/destination.js";
+import type { OnchainDeposit } from "../../covenant/onchain-deposit.js";
 import type { AddressRow, DomainRow, LnurlPayDestinationResponse, LnurlPayMetadata } from "../../types/index.js";
 import { LnurlError } from "../errors.js";
 import { COMMENT_ALLOWED, commentParam, domainFor, msatParam, originOf, strParam } from "../params.js";
@@ -43,7 +44,7 @@ function assetOriginOf(req: Request, domain: DomainRow): string {
 export function wellKnownRoutes(ctx: ServerContext, repos: Repositories): Router {
   const {
     config, sessions, store, settings, logger, currentRailCaps,
-    offlineSwapCreator: creator, offlineSwaps, quoteProvider, covenantDestinations, onDestinationIssued, fixedFloat,
+    offlineSwapCreator: creator, offlineSwaps, quoteProvider, covenantDestinations, onchainDeposits, onDestinationIssued, fixedFloat,
   } = ctx;
   // Tighter per-IP guard on callback branches that cost resources without a live
   // wallet session: each offline-swap hit asks the solver for a fresh quote, and
@@ -315,12 +316,13 @@ export function wellKnownRoutes(ctx: ServerContext, repos: Repositories): Router
       // The script identifies the payment outright. On failure fall back to the
       // static address: ambiguous, but being paid beats refusing.
       let derived: DerivedDestination | undefined;
-      // Only the arkade rail: a covenant address is an Arkade destination, so
-      // deriving one for any other destination rail replaces that rail's own
-      // address with one on the wrong chain. The onchain rail pays a boarding
-      // address and must keep it.
+      let deposit: OnchainDeposit | undefined;
+      const watchMs = config.destinationWatchMs ?? DEFAULT_DESTINATION_WATCH_MS;
+      // A covenant address is an Arkade destination: the onchain rail hands out the
+      // deposit that boards into it, or keeps its own boarding address.
+      const onchain = resolved.paymentOption === "onchain";
       if (
-        resolved.paymentOption === "arkade" &&
+        (resolved.paymentOption === "arkade" || (onchain && onchainDeposits)) &&
         covenantDestinations && railStates.get("covenant")?.available && address.arkadeAddress && address.claimPublicKey
       ) {
         try {
@@ -328,7 +330,11 @@ export function wellKnownRoutes(ctx: ServerContext, repos: Repositories): Router
             arkadeAddress: address.arkadeAddress,
             claimPublicKey: address.claimPublicKey,
           });
+          if (onchain && onchainDeposits) {
+            deposit = await onchainDeposits.issue({ owner: address.claimPublicKey, covenantScript: derived.script, watchMs });
+          }
         } catch (err) {
+          derived = undefined;
           console.warn(`covenant destination: derivation failed, using the static address:`, err);
         }
       }
@@ -338,11 +344,12 @@ export function wellKnownRoutes(ctx: ServerContext, repos: Repositories): Router
         sessionId: address.sessionId ?? `addr:${address.id}`,
         addressId: address.id,
         paymentOption: resolved.paymentOption,
-        paymentDestination: derived?.address ?? resolved.paymentDestination,
+        paymentDestination: deposit?.address ?? derived?.address ?? resolved.paymentDestination,
         amountMsat,
         // The script alone: it is the attribution key, and the contract registered
         // at derivation owns the preimage, the taptree and the payout script.
         ...(derived ? { covenantScript: derived.script } : {}),
+        ...(deposit ? { onchainDeposit: deposit.terms } : {}),
         ...(quoted ? { quote: quoted } : {}),
         ...(comment ? { comment } : {}),
       });
@@ -350,18 +357,17 @@ export function wellKnownRoutes(ctx: ServerContext, repos: Repositories): Router
       if (resolved.paymentOption === "arkade" && !derived) {
         onDestinationIssued?.(resolved.paymentDestination);
       }
-      const destination = derived?.address ?? resolved.paymentDestination;
+      const destination = deposit?.address ?? derived?.address ?? resolved.paymentDestination;
+      // A deposit's deadline leaves time to confirm and board inside the window.
+      const expiresAt = deposit ? deposit.payBy : onchain ? undefined : Date.now() + watchMs;
       res.json({
         status: "OK",
         paymentOption: resolved.paymentOption,
         paymentDestination: destination,
         ...(destination ? { paymentURI: destinationUri(resolved.paymentOption, destination, amountMsat) } : {}),
         ...(paymentQuote ? { paymentQuote } : {}),
-        // Only for rails this server watches. The onchain rail is a static
-        // boarding address nothing here observes, so it has no window to end.
-        ...(resolved.paymentOption === "onchain"
-          ? {}
-          : { expiresAt: Math.floor((Date.now() + (config.destinationWatchMs ?? DEFAULT_DESTINATION_WATCH_MS)) / 1000) }),
+        // Only for rails this server watches: a static boarding address has no window to end.
+        ...(expiresAt !== undefined ? { expiresAt: Math.floor(expiresAt / 1000) } : {}),
         // Only when the destination identifies the payment. A covenant script
         // does; the static fallback is one address reused for every payment and
         // settled by amount/window correlation, so two concurrent payments of

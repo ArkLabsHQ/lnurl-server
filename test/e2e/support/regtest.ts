@@ -42,11 +42,13 @@ export const ARKD_PORT = hostPort("ARKD_PORT", 7070);
 export const EMULATOR_PORT = hostPort("EMULATOR_PORT", 7073);
 export const SOLVER_HTTP_TEST_PORT = hostPort("INTENT_SOLVER_PORT", 8787);
 export const ESPLORA_PORT = hostPort("MEMPOOL_WEB_PORT", 3000);
+export const EXECUTOR_PORT = hostPort("EXECUTOR_HTTP_PORT", 7280);
 
 export const ARKD_URL = process.env.E2E_ARKD_URL ?? `http://localhost:${ARKD_PORT}`;
 export const EMULATOR_URL = process.env.E2E_EMULATOR_URL ?? `http://localhost:${EMULATOR_PORT}`;
 export const SOLVER_HTTP_TEST_URL = process.env.E2E_SOLVER_HTTP_TEST_URL ?? `http://localhost:${SOLVER_HTTP_TEST_PORT}`;
 export const ESPLORA_URL = process.env.E2E_ESPLORA_URL ?? `http://localhost:${ESPLORA_PORT}/api`;
+export const EXECUTOR_URL = `http://localhost:${EXECUTOR_PORT}`;
 
 /** The solver's throwaway regtest mnemonic — arkade-regtest's fixed, public, never-real-funds value. */
 export const SOLVER_MNEMONIC = "planet travel grab found idle ripple acoustic hero normal mixed rich lamp";
@@ -290,6 +292,10 @@ export async function ensureStack(log: (s: string) => void = console.log): Promi
   // The LN channel between the payer and the solver's node must be usable before any
   // HTLC routes; stackIsUp answers before the stack's lightning setup finishes opening it.
   await waitForLnChannel();
+}
+
+export async function enablePublicExecutorRegistry(): Promise<void> {
+  await run("node", [join(HERE, "enable-public-executor.mjs")], { env: STACK_ENV, timeout: 120_000 });
 }
 
 // -- miner + faucet --
