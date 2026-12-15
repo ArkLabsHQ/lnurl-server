@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.7.0 - 2026-12-15
 
 ### Added
 - **Offline receive solver routing** — choose manual priority, completed usage, or estimated cost for new Lightning quotes. An eligible preferred provider can go first in any mode. Issued invoices keep their recorded provider for settlement and recovery.
