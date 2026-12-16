@@ -114,6 +114,25 @@ describe("startCovenantWatcher", () => {
     expect(store.get("v1")!.settled).toBe(false);
   });
 
+  it("settles a boarded deposit its boarding fee short, and no shorter", () => {
+    const store = new MemorySettlementStore(3_600_000);
+    for (const [hash, script] of [["v1", "512011"], ["v2", "512022"]] as const) {
+      store.create({
+        paymentHash: hash, pr: "", sessionId: "sess", paymentOption: "onchain", paymentDestination: `tb1p-${hash}`,
+        amountMsat: 50_000_000, covenantScript: script,
+        onchainDeposit: { templateId: "t", owner: "02", boardingExitDelay: 1, program: script.slice(4), maxFee: 500, operatorPubkey: "", emulatorPubkey: "" },
+      });
+    }
+    const { manager, received } = fakeManager();
+    startCovenantWatcher(store, manager);
+
+    received("512011", [{ txid: "tx-boarded", value: 49_500 }]);
+    received("512022", [{ txid: "tx-short", value: 49_499 }]);
+
+    expect(store.get("v1")).toMatchObject({ settled: true, paymentReference: "tx-boarded" });
+    expect(store.get("v2")!.settled).toBe(false);
+  });
+
   // A catch-up pass force-syncs whatever it enumerates, so every destination ever
   // derived used to cost an indexer round trip every interval.
   it("catches up only on the destinations still in play", async () => {

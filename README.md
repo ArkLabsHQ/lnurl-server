@@ -215,6 +215,18 @@ Renewal preserves the entire payment, so its batch fees require separate funding
 
 Run `pnpm artifact` to regenerate the digest-pinned compiler artifact. CI checks that regeneration leaves the committed JSON and TypeScript artifact unchanged.
 
+### Onchain deposits (`ONCHAIN_EXECUTOR_URL`, default off)
+
+Set `ONCHAIN_EXECUTOR_URL` to the [executor](https://github.com/arkade-os/executor) for your Arkade operator and emulator. Each onchain callback derives a covenant destination and registers a unique Bitcoin deposit address with the executor. After one confirmation, the executor can board the deposit while the receiver is offline. The boarded VTXO settles the payment and the covenant sweeper forwards it to the owner's Arkade address.
+
+At startup, the server checks the executor's network and signing keys and reads the stock emulator boarding artifact through the SDK. It reuses the LNURL template if active, or adapts the stock boarding template and registers it once through the same URL. Enable `EXECUTOR_PUBLIC_REGISTRY=true` to allow automatic enrollment on a self-hosted executor. With a private registry, send `POST /v1/template` to the admin API with a `document` string containing the [LNURL boarding template JSON](test/e2e/support/board_to.json).
+
+- **Who can spend the deposit.** The deposit is the executor's `DelegatedBoarding` contract with the owner's claim key as `owner`. Before it is boarded, the owner can spend it with the operator, or alone after arkd's boarding exit delay. The server derives the address from arkd's signer key and the `OFFLINE_EMULATOR_URL` key, and refuses a deposit whose script the executor derives differently. The executor must co-sign with that same emulator.
+- **Fees.** The payer pays the requested amount, and the receiver bears the boarding fee, up to `ONCHAIN_BOARDING_MAX_FEE_SATS`. A payment settles once the boarded VTXO is at most that allowance short, so a payer who sends up to that much less also reads settled.
+- **When it settles.** The payment settles when the boarded VTXO lands, not at the deposit's confirmation. The callback's `expiresAt` is one day short of the watch window (six days at most), leaving time to confirm and board. The executor drops a delegation that never held a coin after seven days, and a later deposit stays where it is. Its terms are stored with the payment (`onchain_deposit`) for the owner's exit.
+- **Fallback.** If the executor refuses the deposit or is down, the callback returns the owner's static boarding address without `verify`. If startup enrollment fails, the server logs `onchain_deposits_unserved` and uses the static rail until it starts with a working executor.
+- **Requires** `OFFLINE_COVENANT_DESTINATIONS=true`.
+
 ## Payment options (LUD-XX)
 
 Once an address has a registered Arkade identity (see above), its LUD-06 `payRequest` advertises multiple rails — and one that also registered a boarding address advertises `onchain` alongside them:
@@ -231,7 +243,7 @@ A payer selects one with `?paymentOption=<id>` on the callback:
 
 - **`lightning`** (or omitted) — the existing BOLT11 flow (live wallet, or an offline reverse swap). Returns `pr` + `verify`.
 - **`arkade`** — returns an Arkade address to pay directly, no swap.
-- **`onchain`** — returns the owner's Arkade boarding address, for an ordinary on-chain payment.
+- **`onchain`** — returns the owner's Arkade boarding address, for an ordinary on-chain payment, or a per-payment deposit with [onchain deposits](#onchain-deposits-onchain_executor_url-default-off).
 
 Both destination rails answer in the same shape:
 
@@ -239,13 +251,13 @@ Both destination rails answer in the same shape:
 { "status": "OK", "paymentOption": "arkade", "paymentDestination": "tark1..." }
 ```
 
-**`verify` is present only when the destination identifies the payment**, which means only on the `arkade` rail with `OFFLINE_COVENANT_DESTINATIONS` enabled — that mints a fresh covenant address per payment:
+**`verify` is present only when the destination identifies the payment**, which means only on the `arkade` rail with `OFFLINE_COVENANT_DESTINATIONS` enabled — that mints a fresh covenant address per payment — or on the `onchain` rail with onchain deposits:
 
 ```json
 { "status": "OK", "paymentOption": "arkade", "paymentDestination": "tark1...", "verify": "https://pay.example.com/lnurl/verify/<id>" }
 ```
 
-Without it, one static address is reused for every payment and settlement is correlated by amount and arrival window, so two concurrent payments of the same size cannot be told apart — a payer polling `verify` could be told someone else's had arrived. The record is still written, the watcher still settles it, and it still appears in the owner's history; the payer is simply not handed a URL whose answer the server cannot stand behind. The `onchain` rail omits `verify` for a stronger reason: nothing here watches Bitcoin, so it could only ever answer "not settled".
+Without it, one static address is reused for every payment and settlement is correlated by amount and arrival window, so two concurrent payments of the same size cannot be told apart — a payer polling `verify` could be told someone else's had arrived. The record is still written, the watcher still settles it, and it still appears in the owner's history; the payer is simply not handed a URL whose answer the server cannot stand behind. The `onchain` rail's boarding address omits `verify` for a stronger reason: nothing here watches Bitcoin, so it could only ever answer "not settled".
 
 Where it is present, the `verify` URL reports the non-`pr` LUD-21 shape: `{ status, settled, paymentOption, paymentDestination, paymentReference }`. Unknown or unavailable options return `{ "status": "ERROR", "reason": "Unsupported paymentOption" }`.
 
@@ -386,6 +398,8 @@ A holder who lost a code gets a reissued one: the reservation or free-name code 
 | `BASE_URL` | `http://localhost:3000` | Public URL for generating LNURLs |
 | `MIN_SENDABLE` | `1000` | Minimum sendable amount in millisats |
 | `ONCHAIN_MIN_SENDABLE_SATS` | `10000` | Economic floor for the onchain option, sats. arkd's dust (330) is what it will *accept*, not what is worth accepting: delivering an onchain payment costs the payer a Bitcoin transaction fee this server cannot see, so a dust-sized minimum invites payments that cost more to make than they deliver. Never lowers the rail below dust. |
+| `ONCHAIN_EXECUTOR_URL` | — | Executor public URL. Enables per-payment boarding deposits with `verify` when template setup succeeds. Requires `OFFLINE_COVENANT_DESTINATIONS=true` and `DESTINATION_WATCH_MS` longer than one day. See [Onchain deposits](#onchain-deposits-onchain_executor_url-default-off). |
+| `ONCHAIN_BOARDING_MAX_FEE_SATS` | `500` | The most a deposit may lose to its boarding fee, sats. The receiver bears it, and a payment that short still settles. Plus dust (330), it must not exceed `ONCHAIN_MIN_SENDABLE_SATS`. arkd charged no boarding fee on mutinynet or mainnet as of 2026-12-04. |
 | `MAX_SENDABLE` | `100000000000` | Maximum sendable amount in millisats |
 | `INVOICE_TIMEOUT_MS` | `30000` | How long to wait (ms) for the wallet to provide a bolt11 |
 | `VERIFY_TTL_MS` | `86400000` | How long (ms) a **bolt11** record stays readable by `verify`. Past it the invoice is dead, so the record is hidden — and reclaimed only if no address owns it. A record belonging to a registered address is that owner's history and is kept for `listPayments`. |

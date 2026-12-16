@@ -4,6 +4,7 @@ import { VERSION } from "./version.js";
 import { SessionManager } from "./services/sessions.js";
 import type { Db } from "./db/connection.js";
 import { pathToFileURL } from "node:url";
+import { hex } from "@scure/base";
 import { ConfigError } from "./errors.js";
 import { probeBootEndpoint } from "./boot-probe.js";
 
@@ -211,24 +212,55 @@ async function main(): Promise<void> {
       console.log(`token deposits: enabled (${fixedFloat.provider.label}, margin=${config.fixedFloat.settleMarginSeconds}s, min pay window=${config.fixedFloat.minPayWindowSeconds}s)`);
     }
     let covenantDestinations: import("./covenant/destination.js").CovenantDestinationProvider | undefined;
+    let onchainDeposits: import("./covenant/onchain-deposit.js").OnchainDeposits | undefined;
     if (off.covenantDestinations && contracts) {
-      const { createCovenantDestinationProvider } = await import("./covenant/destination.js");
-      covenantDestinations = createCovenantDestinationProvider({
+      const { createCovenantDestinationProvider, toCompressed, toXOnly } = await import("./covenant/destination.js");
+      const covenantProvider = createCovenantDestinationProvider({
         arkServerUrl: off.arkServerUrl,
         emulatorUrl: off.emulatorUrl,
         recoveryDelaySeconds: off.covenantRecoveryDelaySeconds,
         ...(arkUnilateralExitDelay ? { unilateralExitDelay: arkUnilateralExitDelay } : {}),
         contracts,
       });
+      covenantDestinations = covenantProvider;
       // Event-driven, with the repeating catch-up behind it as the dropped-subscription
       // backstop OFFLINE_POLL_INTERVAL_MS is already documented to size.
       const { startCovenantWatcher } = await import("./workers/covenant-watcher.js");
       const { createCovenantSweeper, startCovenantSweeper } = await import("./workers/covenant-sweeper.js");
       const { createCovenantRenewer } = await import("./covenant/renewal.js");
-      const { RestArkProvider, RestIndexerProvider, RestEmulatorProvider, networkFromArkadeInfo, Wallet, MnemonicIdentity,
+      const { RestArkProvider, RestIndexerProvider, RestEmulatorProvider, RestExecutorProvider, networkFromArkadeInfo, Wallet, MnemonicIdentity,
         InMemoryWalletRepository, InMemoryContractRepository } = await import("@arkade-os/sdk");
       const renewalArk = new RestArkProvider(off.arkServerUrl);
-      const renewalNetwork = networkFromArkadeInfo(await renewalArk.getInfo());
+      const arkInfo = await renewalArk.getInfo();
+      const renewalNetwork = networkFromArkadeInfo(arkInfo);
+      if (config.onchainExecutorUrl) {
+        const { BOARDING_MARGIN_MS, createOnchainDeposits } = await import("./covenant/onchain-deposit.js");
+        const executor = new RestExecutorProvider(config.onchainExecutorUrl);
+        try {
+          if (config.destinationWatchMs <= BOARDING_MARGIN_MS) throw new Error("onchain deposits require DESTINATION_WATCH_MS over one day");
+          const [executorInfo, keys] = await Promise.all([
+            probeBootEndpoint(`${executor.url.replace(/\/+$/, "")}/v1/info`, "executor info endpoint", 5_000)
+              .then((response) => response.json() as ReturnType<typeof executor.getInfo>),
+            covenantProvider.keys(),
+          ]);
+          if (executorInfo.network !== renewalNetwork.name ||
+              hex.encode(toXOnly(hex.decode(executorInfo.operatorPubkey))) !== hex.encode(toXOnly(keys.serverPubkey)) ||
+              !executorInfo.emulatorPubkey ||
+              hex.encode(toCompressed(hex.decode(executorInfo.emulatorPubkey))) !== hex.encode(toCompressed(keys.emulatorPubkey))) {
+            throw new Error("executor network or signing keys do not match the Arkade operator and emulator");
+          }
+          onchainDeposits = await createOnchainDeposits({
+            executor,
+            network: renewalNetwork,
+            keys: covenantProvider.keys,
+            boardingExitDelay: arkInfo.boardingExitDelay,
+            maxFeeSats: config.onchainBoardingMaxFeeSats,
+          });
+          console.log(`onchain deposits: enabled (executor=${config.onchainExecutorUrl}, max fee=${config.onchainBoardingMaxFeeSats} sat)`);
+        } catch (error) {
+          logger.warn("onchain_deposits_unserved", { executor: config.onchainExecutorUrl, error: String(error) });
+        }
+      }
       const renewalAbort = new AbortController();
       runtime.addStop(() => renewalAbort.abort(new Error("server shutdown")));
       const feePayer = off.covenantRenewalMnemonic ? await Wallet.create({
@@ -288,6 +320,7 @@ async function main(): Promise<void> {
       ...(arkadeSigner ? { arkadeSigner } : {}),
       onchainMinSat: config.onchainMinSendableSats,
       ...(covenantDestinations ? { covenantDestinations } : {}),
+      ...(onchainDeposits ? { onchainDeposits } : {}),
       ...(fixedFloat ? { fixedFloat } : {}),
       // Late-bound: the watcher is built below, and nothing calls this until the
       // listeners are accepting, which is later still.
