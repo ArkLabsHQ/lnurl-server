@@ -6,6 +6,8 @@ dist/
 .env.local
 .env.production
 package-lock.json
+result
+result-*
 
 .e2e-cache/
 test-results/

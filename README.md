@@ -93,6 +93,8 @@ docker run -p 3000:3000 \
 
 The image runs as the unprivileged `node` user, writes state only under `/data`, and checks `/readyz`. For the single-instance reference deployment and backup/restore procedure, see [`compose.production.yml`](compose.production.yml) and [`docs/operations.md`](docs/operations.md). The admin port (3001) is not published in the example above.
 
+The server also builds as an AWS Nitro Enclave image, with a QEMU test deployment that keeps no application data across restarts; see [`docs/enclave-qemu.md`](docs/enclave-qemu.md).
+
 ## Wallet Integration
 
 1. **Open session** — `POST /lnurl/session`. The response is an SSE stream. The first event is `session_created` with `{ sessionId, lnurl, token }`. Display the LNURL as a QR code.

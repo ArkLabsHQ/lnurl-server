@@ -28,6 +28,10 @@ feature-matrix gate — a green `pnpm test` says nothing about a browser, and th
 shipped fully broken past one. `@funded`/`@provision` specs in the mutinynet suite need a
 hand-funded wallet and are skipped in CI.
 
+The enclave image and its QEMU stack are proven only by `.github/workflows/enclave-qemu.yml`,
+which runs `scripts/enclave-rehearsal.sh`; they cannot run on Windows. Any `pnpm-lock.yaml` change breaks `nix build` until `pnpmDeps.hash`
+in `nix/package.nix` is replaced with the hash Nix reports.
+
 The local stack's intent-solver allows 5 quotes per 15 minutes per requester IP (hard-coded in
 solver-core). The budget lives in the solver's memory and global setup restarts the solver, so it
 resets every run; a run needing more has the rest refused (send-rails fails loudly when it is).
@@ -84,3 +88,4 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/):
 - `scripts/probe-solver.ts` — live solver quote probe (operator diagnostic; funds nothing)
 - `scripts/probe-covenant.ts` — the same for the covenant rail: derives a destination from a network's real operator + emulator keys, so a config that would silently fall back to the static address fails here instead of on a payer's money
 - `scripts/probe-watchset.ts` — how many scripts this server actually asks arkd's indexer to watch, before and after retirement, against a local stub indexer (funds nothing, touches no real arkd). Read `scriptsOnTheWire`: it should track the live destinations, not the stored ones
+- `flake.nix` + `nix/` + `deploy/enclave/` — the Nitro Enclave image and its QEMU test deployment (`docs/enclave-qemu.md`): `nix/` is measured into PCR0, `deploy/enclave/` (Compose copy and Dokploy override, slot file, lineage, SSM tree) is not; `scripts/enclave-deploy.mjs` edits the latter and `scripts/enclave-rehearsal.sh` boots it
