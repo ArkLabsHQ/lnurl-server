@@ -1,6 +1,6 @@
 import { lnurlFetch, type FetchImpl } from "./http.js";
 import { LnurlError, LnurlTimeoutError, LnurlTransportError } from "./errors.js";
-import { toPayRequestUrl } from "./encoding.js";
+import { isPayerIdentifier, toPayRequestUrl } from "./encoding.js";
 import type { Bolt11Result, DestinationResult, InvoiceResult, PayRequest, PaymentQuote, PollVerifyOptions, RequestInvoiceOptions, Unit, VerifyExpectation, VerifyStatus } from "./types.js";
 import { tokenOptions } from "./token-options.js";
 import { payableTokenUri } from "./token-quotes.js";
@@ -8,6 +8,29 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { hex } from "@scure/base";
 import { amountMsatOf, paymentHashOf } from "./bolt11.js";
 import { ARKADE_ASSET_OPTION_PREFIX, isArkadeAssetAmount, isArkadeAssetId } from "./arkade-asset-payment.js";
+
+function safePayerCallback(request: PayRequest): boolean {
+  try {
+    const callback = new URL(request.callback);
+    return callback.protocol === "https:" && callback.origin === new URL(request.source.url).origin &&
+      !callback.username && !callback.password && !request.callback.includes("#") && !callback.searchParams.has("payerdata");
+  } catch {
+    return false;
+  }
+}
+
+function payerDataFor(request: PayRequest, identifier?: string): string | undefined {
+  for (const [field, spec] of Object.entries(request.payerData ?? {})) {
+    if (spec?.mandatory === true && (field !== "identifier" || identifier === undefined)) {
+      throw new LnurlError("Required payer data not supplied");
+    }
+  }
+  if (identifier === undefined) return undefined;
+  if (typeof request.payerData?.identifier?.mandatory !== "boolean") throw new LnurlError("Payer identifier not requested");
+  if (!isPayerIdentifier(identifier)) throw new LnurlError("Invalid payer identifier");
+  if (!safePayerCallback(request)) throw new LnurlError("Unsafe callback for sharing payer data");
+  return JSON.stringify({ identifier });
+}
 
 function preimageOpens(preimage: string, pr: string): boolean {
   const hash = paymentHashOf(pr);
@@ -140,6 +163,8 @@ export async function requestInvoice(
   }
   const params = new URLSearchParams();
   params.set("amount", String(unit ? opts.amount : amountMsat));
+  const payerData = payerDataFor(payRequest, opts.payerIdentifier);
+  if (payerData) params.set("payerdata", payerData);
   // Non-empty only, matching the guard above: an empty comment is vacuous and
   // sending `comment=` to a payRequest that accepts none is a needless
   // protocol violation the guard would otherwise have caught.
@@ -148,7 +173,8 @@ export async function requestInvoice(
   if (unit) params.set("unit", unit.code);
   if (receiveMsat !== undefined) params.set("receiveAmount", String(receiveMsat));
   const sep = payRequest.callback.includes("?") ? "&" : "?";
-  const body = await lnurlFetch<Record<string, unknown>>(`${payRequest.callback}${sep}${params.toString()}`, undefined, fetchImpl);
+  const privacy: RequestInit | undefined = payerData ? { redirect: "error", credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer" } : undefined;
+  const body = await lnurlFetch<Record<string, unknown>>(`${payRequest.callback}${sep}${params.toString()}`, privacy, fetchImpl);
   if (typeof body.pr === "string") {
     if (token) throw new LnurlError(`The callback answered token option ${token.id} with an invoice`);
     const invoiceMsat = amountMsatOf(body.pr);

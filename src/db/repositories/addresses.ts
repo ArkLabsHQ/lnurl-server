@@ -4,6 +4,7 @@ import type { AddressRow, AddressStatus, CreateAddressParams } from "../../types
 import { parseDisabledRails, serializeDisabledRails, type RailId } from "../../rails.js";
 import { parsePaymentMethods, serializePaymentMethods, type PaymentMethod } from "../../payment-methods.js";
 import { parseArkadeAssets } from "../../arkade-assets.js";
+import { storedInbox, type ContactRequests } from "../../contact-requests.js";
 
 interface AddressRecord {
   id: number;
@@ -21,6 +22,7 @@ interface AddressRecord {
   boarding_address: string | null;
   disabled_rails: string | null;
   payment_methods: string | null;
+  contact_requests: string | null;
   arkade_assets: string | null;
   session_lnurl: number;
   created_at: number;
@@ -50,6 +52,7 @@ function rowToAddress(r: AddressRecord): AddressRow {
     boardingAddress: r.boarding_address,
     disabledRails: parseDisabledRails(r.disabled_rails),
     paymentMethods: parsePaymentMethods(r.payment_methods),
+    contactRequests: storedInbox(r.contact_requests),
     arkadeAssets: parseArkadeAssets(r.arkade_assets),
     sessionLnurl: r.session_lnurl === 1,
     createdAt: r.created_at,
@@ -114,7 +117,7 @@ export class AddressesRepo {
   }
 
   rename(id: number, username: string): void {
-    this.db.prepare("UPDATE addresses SET username = ?, updated_at = ? WHERE id = ?").run(username.toLowerCase(), Date.now(), id);
+    this.db.prepare("UPDATE addresses SET username = ?, contact_requests = NULL, updated_at = ? WHERE id = ?").run(username.toLowerCase(), Date.now(), id);
   }
 
   listBySessionId(sessionId: string): AddressRow[] {
@@ -130,7 +133,12 @@ export class AddressesRepo {
   }
 
   updateStatus(id: number, status: AddressStatus): void {
-    this.db.prepare("UPDATE addresses SET status = ?, updated_at = ? WHERE id = ?").run(status, Date.now(), id);
+    this.db.prepare("UPDATE addresses SET status = ?, contact_requests = CASE WHEN ? = 'active' THEN contact_requests END, updated_at = ? WHERE id = ?").run(status, status, Date.now(), id);
+  }
+
+  setContactRequests(id: number, inbox: ContactRequests | null): void {
+    this.db.prepare("UPDATE addresses SET contact_requests = ?, updated_at = ? WHERE id = ?")
+      .run(inbox ? JSON.stringify(inbox) : null, Date.now(), id);
   }
 
   setOfflineReceive(id: number, arkadeAddress: string, claimPublicKey: string, opts: {
@@ -206,7 +214,7 @@ export class AddressesRepo {
       .prepare(
         `UPDATE addresses SET
            session_id = ?, token_ciphertext = ?, token_iv = ?, token_tag = ?,
-           claim_code_hash = NULL, status = 'active', updated_at = ?
+           claim_code_hash = NULL, contact_requests = NULL, status = 'active', updated_at = ?
          WHERE id = ?`,
       )
       .run(opts.sessionId, opts.encryptedToken.ciphertext, opts.encryptedToken.iv, opts.encryptedToken.tag, Date.now(), id);

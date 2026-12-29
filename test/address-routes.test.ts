@@ -46,6 +46,75 @@ beforeEach(async () => {
 afterEach(async () => { await ctx.close(); db.close(); });
 
 describe("address routes", () => {
+  const inbox = {
+    version: 1, network: "mutinynet", relays: ["wss://nostr.arkade.sh"],
+    pubkey: "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+  };
+  const discover = () => req("GET", ctx.baseUrl + "/.well-known/lnurlp/alice", { host: "domain.com" });
+  const publish = (contactRequests: unknown, bearer = TOKEN, handle = "alice") =>
+    req("POST", ctx.baseUrl + "/lnurl/address/" + handle + "/contact-requests", {
+      bearer, body: { domain: "domain.com", contactRequests },
+    });
+  const register = () => req("POST", ctx.baseUrl + "/lnurl/address", {
+    host: "domain.com", body: { username: "alice", token: TOKEN },
+  });
+
+  it("only the owner can publish or remove a named inbox, and old LNURL clients can still pay", async () => {
+    await register();
+    const before = (await discover()).body;
+    expect(before).not.toHaveProperty("contactRequests");
+    expect((await publish(inbox, "")).status).toBe(401);
+    expect((await publish(inbox, "cd".repeat(32))).status).toBe(404);
+    expect((await publish(inbox)).body).toEqual({ contactRequests: inbox });
+    expect((await discover()).body).toMatchObject({ ...before, contactRequests: inbox });
+    expect((await req("GET", ctx.baseUrl + "/lnurl/address", { bearer: TOKEN })).body)
+      .toMatchObject([{ contactRequests: inbox }]);
+    expect((await publish(null, "cd".repeat(32))).status).toBe(404);
+    expect((await publish(null)).body).toEqual({ contactRequests: null });
+    expect((await discover()).body).toEqual(before);
+  });
+
+  it("accepts the owner's named handle in any case for publishing and removal", async () => {
+    await register();
+    expect((await publish(inbox, TOKEN, "AlIcE")).status).toBe(200);
+    expect((await discover()).body.contactRequests).toEqual(inbox);
+    expect((await publish(null, "cd".repeat(32), "ALICE")).status).toBe(404);
+    expect((await publish(null, TOKEN, "ALICE")).status).toBe(200);
+    expect((await discover()).body).not.toHaveProperty("contactRequests");
+  });
+
+  it("allows explicit relay ports from 1 through 65535 only", async () => {
+    await register();
+    const withPorts = { ...inbox, relays: ["wss://relay.com:1", "wss://relay.com:65535"] };
+    expect((await publish(withPorts)).status).toBe(200);
+    for (const port of ["65536", "99999", "0", "000"]) {
+      expect((await publish({ ...inbox, relays: [`wss://relay.com:${port}`] })).status, port).toBe(400);
+    }
+    expect((await discover()).body.contactRequests).toEqual(withPorts);
+  });
+
+  it("rejects malformed, off-network or excessive public inbox data without changing a published key", async () => {
+    await register();
+    expect((await publish(inbox)).status).toBe(200);
+    for (const change of [
+      { version: 2 }, { network: "bitcoin" }, { pubkey: "ff".repeat(32) }, { pubkey: "00" },
+      { relays: ["wss://user@relay.com"] }, { relays: ["wss://127.0.0.1"] }, { relays: ["ws://relay.com"] },
+      { relays: [] }, { relays: Array.from({ length: 6 }, (_, i) => `wss://relay${i}.com`) },
+    ]) expect((await publish({ ...inbox, ...change })).status).toBe(400);
+    expect((await publish(undefined)).status).toBe(400);
+    expect((await discover()).body.contactRequests).toEqual(inbox);
+  });
+
+  it("clears discovery across revocation and rejects writes while inactive", async () => {
+    await register();
+    await publish(inbox);
+    const row = repos.addresses.getByDomainAndUsername(domainId, "alice")!;
+    repos.addresses.updateStatus(row.id, "revoked");
+    expect((await publish(inbox)).status).toBe(404);
+    repos.addresses.updateStatus(row.id, "active");
+    expect((await discover()).body).not.toHaveProperty("contactRequests");
+  });
+
   it("POST claims a reserved name with its claim code alone", async () => {
     const { claimCode } = new AddressService(repos, KEY).reserve(repos.domains.getById(domainId)!, "held");
     const res = await req("POST", `${ctx.baseUrl}/lnurl/address`, { host: "domain.com", body: { token: TOKEN, claimCode } });
@@ -222,6 +291,11 @@ describe("PATCH /lnurl/address/:handle (upgrade)", () => {
     expect(res.status).toBe(200);
     expect(res.body.lightningAddress).toBe("upgraded@session.com");
     expect(res.body.handle).toBe("upgraded");
+
+    const unpublish = await req("POST", `${ctx.baseUrl}/lnurl/address/${handle}/contact-requests`, {
+      host: "session.com", bearer: TOKEN, body: { contactRequests: null },
+    });
+    expect(unpublish.status).toBe(404);
 
     const resolved = await req("GET", `${ctx.baseUrl}/.well-known/lnurlp/upgraded`, { host: "session.com" });
     expect(resolved.status).toBe(200);

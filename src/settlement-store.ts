@@ -51,6 +51,7 @@ export interface SettlementRecord {
   quote: QuotedAmount | null;
   /** The payer's LUD-12 comment, when they sent one. */
   comment: string | null;
+  payerIdentifier?: string;
   addressId: number | null;
   createdAt: number;
   settledAt: number | null;
@@ -109,6 +110,7 @@ export interface NewSettlement {
   covenantScript?: string;
   quote?: QuotedAmount;
   comment?: string;
+  payerIdentifier?: string;
   addressId?: number;
   expiresAt?: number;
 }
@@ -235,6 +237,7 @@ export class MemorySettlementStore implements SettlementStore {
       covenantScript: rec.covenantScript ?? null,
       quote: rec.quote ?? null,
       comment: rec.comment ?? null,
+      ...(rec.payerIdentifier ? { payerIdentifier: rec.payerIdentifier } : {}),
       addressId: rec.addressId ?? null,
       createdAt: at,
       settledAt: null,
@@ -464,6 +467,7 @@ interface SettlementRow {
   covenant_script: string | null;
   quote_json: string | null;
   comment: string | null;
+  payer_identifier: string | null;
   address_id: number | null;
   created_at: number;
   settled_at: number | null;
@@ -486,7 +490,7 @@ export class DbSettlementStore implements SettlementStore {
     const at = this.now();
     const info = this.db
       .prepare(
-        "INSERT OR IGNORE INTO settlements (payment_hash, pr, session_id, settled, preimage, swap_id, payment_option, payment_destination, amount_msat, arkade_asset_amount, covenant_script, quote_json, comment, address_id, created_at, settled_at, updated_at, expires_at) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)",
+        "INSERT OR IGNORE INTO settlements (payment_hash, pr, session_id, settled, preimage, swap_id, payment_option, payment_destination, amount_msat, arkade_asset_amount, covenant_script, quote_json, comment, payer_identifier, address_id, created_at, settled_at, updated_at, expires_at) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)",
       )
       .run(
         rec.paymentHash,
@@ -501,6 +505,7 @@ export class DbSettlementStore implements SettlementStore {
         rec.covenantScript ?? null,
         rec.quote ? JSON.stringify(rec.quote) : null,
         rec.comment ?? null,
+        rec.payerIdentifier ?? null,
         rec.addressId ?? null,
         at,
         at,
@@ -563,6 +568,7 @@ export class DbSettlementStore implements SettlementStore {
       covenantScript: row.covenant_script ?? null,
       quote: quoteOf(row.quote_json),
       comment: row.comment ?? null,
+      ...(row.payer_identifier ? { payerIdentifier: row.payer_identifier } : {}),
       addressId: row.address_id ?? null,
       createdAt: row.created_at,
       settledAt: row.settled_at ?? null,

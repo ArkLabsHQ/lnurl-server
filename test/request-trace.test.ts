@@ -82,7 +82,7 @@ describe("request tracing", () => {
         "x-forwarded-proto": "https",
         "x-real-ip": "203.0.113.7",
       });
-      const miss = await get(`${ctx.baseUrl}/not-a-route`, { host: "lnurl.example" });
+      const miss = await get(`${ctx.baseUrl}/not-a-route?payerdata=bob%40example.org`, { host: "lnurl.example" });
       expect(hit.status).toBe(200);
       expect(miss.status).toBe(404);
 

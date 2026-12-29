@@ -9,7 +9,7 @@ export function requestTraceMiddleware(logger: Logger): RequestHandler {
     res.on("finish", () => {
       logger.info("http_request", {
         method: req.method,
-        path: req.originalUrl,
+        path: req.originalUrl.split("?", 1)[0],
         host: req.headers.host,
         status: res.statusCode,
         durationMs: Number(process.hrtime.bigint() - start) / 1e6,

@@ -4,6 +4,11 @@ import { LnurlError } from "./errors.js";
 export type LnurlSurface = "address" | "session";
 
 const ADDRESS_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const LIGHTNING_ID = /^(?!\.{1,2}@)[a-z0-9._+-]{1,64}@(?!.*\.[0-9]+$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+export function isPayerIdentifier(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 254 && LIGHTNING_ID.test(value);
+}
 
 /**
  * Reports whether the input looks like a lightning address (`user@domain`).

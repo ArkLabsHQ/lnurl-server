@@ -83,8 +83,16 @@ export interface PaymentQuote {
   /** Named fee legs making up the difference. */
   fees?: { name?: string; amount: AmountObject }[];
 }
+export interface ContactRequests {
+  version: 1;
+  network: string;
+  pubkey: string;
+  relays: string[];
+}
+
 /** An LUD-06 payRequest plus the `source` (URL and surface) it was fetched from. */
 export interface PayRequest {
+  contactRequests?: ContactRequests;
   /** LUD-06 tag; `resolve` rejects anything that is not a payRequest. */
   tag: "payRequest";
   /** Callback URL the invoice request is built against. */
@@ -97,6 +105,7 @@ export interface PayRequest {
   metadata: string;
   /** Maximum comment length in characters, when the receiver accepts one. */
   commentAllowed?: number;
+  payerData?: Record<string, { mandatory: boolean }>;
   paymentOptions?: PaymentOption[];
   units?: Unit[];
   /** LUD-XX: the callback takes `receiveAmount`, what the receiver nets, with `amount` as the payer's ceiling. */
@@ -113,6 +122,8 @@ export interface PayRequest {
 export type RequestInvoiceOptions = {
   /** Optional payer comment, sent when the payRequest allows one. */
   comment?: string;
+  /** Supply only with explicit consent. The receiver's provider gets this LUD-18 address at quote time even if no payment follows. */
+  payerIdentifier?: string;
   paymentOption?: string;
 } & (
   | {
@@ -283,6 +294,8 @@ export interface Bolt11Activity {
   quote?: QuotedAmount;
   /** The payer's LUD-12 comment; absent when they sent none. */
   comment?: string;
+  /** Self-reported, never proof of address ownership. */
+  payerIdentifier?: string;
 }
 /**
  * A destination-rail (e.g. arkade/covenant) payment to the address. The
@@ -320,4 +333,5 @@ export interface DestinationActivity {
   quote?: QuotedAmount;
   /** The payer's LUD-12 comment; absent when they sent none. */
   comment?: string;
+  payerIdentifier?: string;
 }

@@ -53,6 +53,7 @@ export interface StoredPayment {
   quote?: QuotedAmount;
   /** The payer's LUD-12 comment; absent when they sent none. */
   comment?: string;
+  payerIdentifier?: string;
 }
 
 /**
@@ -130,6 +131,7 @@ const toStored = (
     ...(entry.kind === "destination" && entry.assetId && entry.assetAmount ? { assetId: entry.assetId, assetAmount: entry.assetAmount } : {}),
     ...(entry.quote ? { quote: entry.quote } : {}),
     ...(entry.comment ? { comment: entry.comment } : {}),
+    ...(entry.payerIdentifier ? { payerIdentifier: entry.payerIdentifier } : {}),
   };
 };
 

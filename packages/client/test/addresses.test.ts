@@ -5,6 +5,7 @@ import {
   listPayments,
   revokeAddress,
   registerArkadeIdentity,
+  setContactRequests,
   upgradeAddress,
   domainCapabilities,
   type PaymentMethod,
@@ -13,6 +14,20 @@ import { LnurlError } from "../src/errors.js";
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+it("updates only the selected inbox and keeps the owner credential out of the payload", async () => {
+  const inbox = { version: 1 as const, pubkey: "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798", relays: ["wss://relay.test"], network: "bitcoin" };
+  for (const contactRequests of [inbox, null]) {
+    const saved = await setContactRequests("https://x/", { token: "tok", domain: "x", handle: "alice", contactRequests },
+      async (url, init) => {
+        expect(url).toBe("https://x/lnurl/address/alice/contact-requests");
+        expect(init).toMatchObject({ method: "POST", redirect: "error", headers: { Authorization: "Bearer tok" } });
+        expect(JSON.parse(String(init?.body))).toEqual({ domain: "x", contactRequests });
+        return json({ contactRequests });
+      });
+    expect(saved).toEqual({ contactRequests });
+  }
+});
 
 describe("registerAddress", () => {
   it("posts the token and returns the 201 body", async () => {
@@ -281,6 +296,14 @@ describe("listPayments", () => {
     const page = await listPayments("https://x", "tok", "alice", undefined, fetchImpl as never);
     expect(page.payments.map((p) => p.quote)).toEqual([quote, undefined]);
     expect("quote" in page.payments[1]!).toBe(false);
+  });
+
+  it("omits malformed return addresses without losing payment history", async () => {
+    const fetchImpl = async () => json({ ...pageBody, payments: [
+      { ...bolt11Row, payerIdentifier: "bob@example.org\n" }, { ...arkadeRow, payerIdentifier: "bob@example.org" },
+    ] });
+    const page = await listPayments("https://x", "tok", "alice", undefined, fetchImpl);
+    expect(page.payments.map((p) => p.payerIdentifier)).toEqual([undefined, "bob@example.org"]);
   });
 
   it("maps an arkade record to kind destination with verifyId and no paymentHash", async () => {

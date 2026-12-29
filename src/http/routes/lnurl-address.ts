@@ -5,6 +5,7 @@ import { encodeLnurl } from "../../lnurl.js";
 import { normalizePaymentMethods, type PaymentMethod } from "../../payment-methods.js";
 import { arkadeAssetReceiptTerms } from "../../settlement-store.js";
 import { isNameless } from "../../services/addresses.js";
+import { parseInbox } from "../../contact-requests.js";
 import { isValidToken } from "../../session-token.js";
 import type { AddressRow, DomainRow } from "../../types/index.js";
 import { BadRequest, NotFound, TooManyRequests, Unauthorized } from "../errors.js";
@@ -45,6 +46,7 @@ export function lnurlAddressRoutes({ repos, addressService, registrationLimiter:
         ...addressView(domain, a, req.protocol), createdAt: a.createdAt,
         arkadeAddress: a.arkadeAddress, claimPublicKey: a.claimPublicKey, boardingAddress: a.boardingAddress,
         paymentMethods: a.paymentMethods,
+        ...(!isNameless(a) && currentRailCaps().network ? { contactRequests: a.contactRequests ?? null } : {}),
         arkadeAssets: a.arkadeAssets,
       };
     });
@@ -110,6 +112,25 @@ export function lnurlAddressRoutes({ repos, addressService, registrationLimiter:
     if (!isValidToken(token)) throw new Unauthorized();
     if (!addressService.revokeOwn(domain, req.params.handle, token)) throw new NotFound("Address not found or not owned by this token");
     res.json({ ok: true });
+  });
+
+  r.post("/lnurl/address/:handle/contact-requests", (req, res) => {
+    const token = bearerToken(req);
+    if (!isValidToken(token)) throw new Unauthorized();
+    const domain = domainFor(repos, strParam(req.body?.domain) ?? req.get("host"));
+    if (!domain?.enabled) throw new NotFound("Unknown or disabled domain");
+    const handle = req.params.handle.toLowerCase();
+    const address = addressService.ownedByHandle(domain, handle, token);
+    if (!address || address.status !== "active" || isNameless(address) || address.username !== handle) {
+      throw new NotFound("Active named address required");
+    }
+    const value = req.body?.contactRequests;
+    const contactRequests = parseInbox(value);
+    if (value !== null && (!contactRequests || contactRequests.network !== currentRailCaps().network)) {
+      throw new BadRequest("Invalid payment request inbox or network");
+    }
+    repos.addresses.setContactRequests(address.id, contactRequests);
+    res.json({ contactRequests });
   });
 
   // Register the Arkade receive identity for offline receive on an owned address.

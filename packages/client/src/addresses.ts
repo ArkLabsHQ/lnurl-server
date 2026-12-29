@@ -1,8 +1,10 @@
 import { apiFetch, type FetchImpl } from "./http.js";
+import { isPayerIdentifier } from "./encoding.js";
 import type { Bolt11Activity, DestinationActivity, PaymentActivity, PaymentPage, QuotedAmount } from "./types.js";
 import { LnurlError } from "./errors.js";
 import { isArkadeAssetAmount, isArkadeAssetId } from "./arkade-asset-payment.js";
 import { deriveSessionId } from "./token.js";
+import type { ContactRequests } from "./types.js";
 
 /**
  * What registering a LUD-16 lightning address needs. `token` owns the
@@ -50,6 +52,7 @@ export interface PaymentMethod {
 
 /** One address owned by a token, as listed by the server; same nullability as `RegisteredAddress`. */
 export interface AddressListEntry {
+  contactRequests?: ContactRequests | null;
   username: string | null;
   /** Domain part of the address. */
   domain: string;
@@ -114,6 +117,27 @@ export function sameArkadeAssets(listed: unknown, wanted: readonly string[]): bo
 
 function rootOf(baseUrl: string): string {
   return baseUrl.replace(/\/+$/, "");
+}
+
+export interface SetContactRequests {
+  token: string;
+  domain: string;
+  handle: string;
+  contactRequests: ContactRequests | null;
+}
+
+export function setContactRequests(baseUrl: string, req: SetContactRequests, fetchImpl: FetchImpl) {
+  const { token, domain, handle, contactRequests } = req;
+  return apiFetch<{ contactRequests: ContactRequests | null }>(
+    `${rootOf(baseUrl)}/lnurl/address/${encodeURIComponent(handle)}/contact-requests`,
+    {
+      method: "POST",
+      redirect: "error",
+      headers: { Authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ domain, contactRequests }),
+    },
+    fetchImpl,
+  );
 }
 
 /** A server predating nameless receivers omits these; every row it has is named. */
@@ -216,6 +240,7 @@ interface AddressPaymentRow {
   quote?: QuotedAmount | null;
   /** Absent from a server older than the comment history. */
   comment?: string | null;
+  payerIdentifier?: string;
 }
 
 function toActivity(row: AddressPaymentRow): PaymentActivity {
@@ -235,6 +260,7 @@ function toActivity(row: AddressPaymentRow): PaymentActivity {
       settledAt: row.settledAt,
       ...(row.quote ? { quote: row.quote } : {}),
       ...(row.comment ? { comment: row.comment } : {}),
+      ...(isPayerIdentifier(row.payerIdentifier) ? { payerIdentifier: row.payerIdentifier } : {}),
     };
     return activity;
   }
@@ -253,6 +279,7 @@ function toActivity(row: AddressPaymentRow): PaymentActivity {
     settledAt: row.settledAt,
     ...(row.quote ? { quote: row.quote } : {}),
     ...(row.comment ? { comment: row.comment } : {}),
+    ...(isPayerIdentifier(row.payerIdentifier) ? { payerIdentifier: row.payerIdentifier } : {}),
   };
   return activity;
 }
