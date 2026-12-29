@@ -1,6 +1,6 @@
 import { BIP21 } from "@arkade-os/sdk";
 import type { SessionManager } from "./sessions.js";
-import type { SettlementStore } from "../settlement-store.js";
+import type { NewSettlement, SettlementStore } from "../settlement-store.js";
 import type { OfflineSwapCreator, OfflineSwapResult } from "./offline-swaps.js";
 import type { OfflineSwapStore } from "../offline-swap-store.js";
 import type { Logger } from "../logger.js";
@@ -18,6 +18,10 @@ import { baseUnits, ffPaymentQuote } from "../rails/fixedfloat/quote.js";
 import { tokenPaymentUri } from "../rails/fixedfloat/uri.js";
 
 const METADATA_DESCRIPTION = "Arkade LNURL Receive";
+
+export function payerFields({ comment, payerIdentifier }: Pick<NewSettlement, "comment" | "payerIdentifier">) {
+  return { ...(comment ? { comment } : {}), ...(payerIdentifier ? { payerIdentifier } : {}) };
+}
 
 export function buildMetadata(identifier?: string): string {
   const entries: [string, string][] = [["text/plain", METADATA_DESCRIPTION]];
@@ -78,7 +82,11 @@ export async function requestSessionInvoice(args: {
     // decoded we can't key a record, so we omit verify but still return the pr.
     const paymentHash = paymentHashFromBolt11(pr);
     const expiresAt = invoiceDeadline(pr);
-    if (paymentHash) store.create({ paymentHash, pr, sessionId, amountMsat, addressId, payerIdentifier: args.payerIdentifier, ...(quoted ? { quote: quoted } : {}), ...(comment ? { comment } : {}), ...(expiresAt === undefined ? {} : { expiresAt }) });
+    if (paymentHash) store.create({
+      paymentHash, pr, sessionId, amountMsat, addressId,
+      ...(quoted ? { quote: quoted } : {}), ...payerFields(args),
+      ...(expiresAt === undefined ? {} : { expiresAt }),
+    });
     return {
       pr,
       routes: [],
@@ -121,7 +129,7 @@ export async function createOfflineSwapInvoice(args: {
   logger: Logger;
   requestId: string;
 }): Promise<LnurlPayCallbackResponse> {
-  const { creator, store, offlineSwaps, baseUrl, amountMsat, receiveAmountMsat, minPayAmountMsat, receiveAddress, claimPublicKey, addressId, paymentQuote, quoted, comment, echoLightningOption, logger, requestId } = args;
+  const { creator, store, offlineSwaps, baseUrl, amountMsat, receiveAmountMsat, minPayAmountMsat, receiveAddress, claimPublicKey, addressId, paymentQuote, quoted, echoLightningOption, logger, requestId } = args;
   let swap: OfflineSwapResult | undefined;
   try {
     // Caller guarantees whole satoshis (rejected at the route otherwise).
@@ -145,7 +153,8 @@ export async function createOfflineSwapInvoice(args: {
     const expiresAt = swap.invoiceExpiresAt === undefined ? invoiceDeadline(swap.invoice) : swap.invoiceExpiresAt * 1000;
     const accepted = {
       paymentHash: swap.preimageHash, pr: swap.invoice, sessionId: `offline:${addressId}`, preimage: swap.preimage,
-      amountMsat: payerMsat, addressId, payerIdentifier: args.payerIdentifier, ...(quoted ? { quote: quoted } : {}), ...(comment ? { comment } : {}), ...(expiresAt === undefined ? {} : { expiresAt }),
+      amountMsat: payerMsat, addressId, ...(quoted ? { quote: quoted } : {}), ...payerFields(args),
+      ...(expiresAt === undefined ? {} : { expiresAt }),
     };
     // With DB_PATH, OfflineSwapStore is the single atomic persistence boundary:
     // it writes both settlement and restart recovery rows in one transaction.
@@ -194,13 +203,14 @@ export async function createFixedFloatDestination(args: {
   claimPublicKey: string;
   addressId: number;
   comment?: string;
+  payerIdentifier?: string;
   baseUrl: string;
   logger: Logger;
   requestId: string;
   /** Told when the provider cannot route the corridor invoice (FixedFloat's 304). */
   onUnroutable?: () => void;
 }): Promise<LnurlPayDestinationResponse> {
-  const { ff, rail, creator, amountMsat, receiveAddress, claimPublicKey, addressId, comment, baseUrl, logger, requestId } = args;
+  const { ff, rail, creator, amountMsat, receiveAddress, claimPublicKey, addressId, baseUrl, logger, requestId } = args;
   const id = rail.optionId;
   const toSat = amountMsat / 1000;
   const busy = () => {
@@ -252,7 +262,8 @@ export async function createFixedFloatDestination(args: {
 
     ff.orders.createAccepted({
       paymentHash: swap.preimageHash, pr: swap.invoice, sessionId: `offline:${addressId}`, preimage: swap.preimage, amountMsat, addressId,
-      ...(comment ? { comment } : {}), paymentOption: id, expiresAt: Math.min(order.expiresAt, payBy) * 1000, recovery: swap.recovery,
+      // Only the local settlement gets the payer's return address. Keep it out of provider and swap requests.
+      ...payerFields(args), paymentOption: id, expiresAt: Math.min(order.expiresAt, payBy) * 1000, recovery: swap.recovery,
       order: {
         id: order.id, token: order.token, ffCode: rail.ffCode, asset: rail.asset, unit: rail.unit, depositAddress: order.from.address,
         depositAmount: quote.payment.amount, invoiceAmountSat: toSat, status: order.status, expiresAt: order.expiresAt,

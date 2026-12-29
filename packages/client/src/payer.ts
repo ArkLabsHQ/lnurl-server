@@ -9,6 +9,16 @@ import { hex } from "@scure/base";
 import { amountMsatOf, paymentHashOf } from "./bolt11.js";
 import { ARKADE_ASSET_OPTION_PREFIX, isArkadeAssetAmount, isArkadeAssetId } from "./arkade-asset-payment.js";
 
+function safePayerCallback(request: PayRequest): boolean {
+  try {
+    const callback = new URL(request.callback);
+    return callback.protocol === "https:" && callback.origin === new URL(request.source.url).origin &&
+      !callback.username && !callback.password && !request.callback.includes("#") && !callback.searchParams.has("payerdata");
+  } catch {
+    return false;
+  }
+}
+
 function payerDataFor(request: PayRequest, identifier?: string): string | undefined {
   for (const [field, spec] of Object.entries(request.payerData ?? {})) {
     if (spec?.mandatory === true && (field !== "identifier" || identifier === undefined)) {
@@ -18,11 +28,7 @@ function payerDataFor(request: PayRequest, identifier?: string): string | undefi
   if (identifier === undefined) return undefined;
   if (typeof request.payerData?.identifier?.mandatory !== "boolean") throw new LnurlError("Payer identifier not requested");
   if (!isPayerIdentifier(identifier)) throw new LnurlError("Invalid payer identifier");
-  const callback = new URL(request.callback);
-  if (callback.protocol !== "https:" || callback.origin !== new URL(request.source.url).origin ||
-      callback.username || callback.password || request.callback.includes("#") || callback.searchParams.has("payerdata")) {
-    throw new LnurlError("Unsafe callback for sharing payer data");
-  }
+  if (!safePayerCallback(request)) throw new LnurlError("Unsafe callback for sharing payer data");
   return JSON.stringify({ identifier });
 }
 

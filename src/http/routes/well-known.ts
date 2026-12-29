@@ -21,7 +21,7 @@ import type { DerivedDestination } from "../../covenant/destination.js";
 import type { AddressRow, DomainRow, LnurlPayDestinationResponse, LnurlPayMetadata } from "../../types/index.js";
 import { LnurlError } from "../errors.js";
 import { COMMENT_ALLOWED, commentParam, domainFor, msatParam, originOf, payerIdentifierParam, strParam } from "../params.js";
-import { buildMetadata, createFixedFloatDestination, createOfflineSwapInvoice, destinationUri, requestSessionInvoice } from "../../services/pay-flow.js";
+import { buildMetadata, createFixedFloatDestination, createOfflineSwapInvoice, destinationUri, payerFields, requestSessionInvoice } from "../../services/pay-flow.js";
 import type { ServerContext } from "../server-context.js";
 import { isNameless } from "../../services/addresses.js";
 import { BATCH_PATH } from "../../services/verify-batch.js";
@@ -281,7 +281,7 @@ export function wellKnownRoutes(ctx: ServerContext, repos: Repositories): Router
       try {
         res.json(await createFixedFloatDestination({
           ff: fixedFloat, rail, creator, amountMsat, receiveAddress: address.arkadeAddress, claimPublicKey: address.claimPublicKey,
-          addressId: address.id, comment, baseUrl: settings.baseUrl(), logger, requestId: res.locals.requestId as string,
+          addressId: address.id, comment, payerIdentifier, baseUrl: settings.baseUrl(), logger, requestId: res.locals.requestId as string,
           onUnroutable: () => unroutable.fail(receiver),
         }));
         unroutable.pass(receiver);
@@ -350,8 +350,7 @@ export function wellKnownRoutes(ctx: ServerContext, repos: Repositories): Router
         // at derivation owns the preimage, the taptree and the payout script.
         ...(derived ? { covenantScript: derived.script } : {}),
         ...(quoted ? { quote: quoted } : {}),
-        ...(comment ? { comment } : {}),
-        payerIdentifier,
+        ...payerFields({ comment, payerIdentifier }),
       });
       // Only the static rail: a covenant destination is watched as a contract.
       if (resolved.paymentOption === "arkade" && !derived) {

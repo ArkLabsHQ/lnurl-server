@@ -3,6 +3,8 @@ import http from "node:http";
 import { bech32 } from "@scure/base";
 import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "../src/http/server.js";
+import { payerIdentifierParam } from "../src/http/params.js";
+import { isPayerIdentifier } from "../packages/client/src/encoding.js";
 import { openDb, type Db } from "../src/db/connection.js";
 import { runMigrations } from "../src/db/migrations.js";
 import { createRepositories, type Repositories } from "../src/db/repositories/index.js";
@@ -75,6 +77,22 @@ function startServer() {
 const PREIMAGE = "22".repeat(32);
 const HASH = createHash("sha256").update(Buffer.from(PREIMAGE, "hex")).digest("hex");
 const noop = () => undefined;
+
+it("keeps client and server LUD-18 identifier validation in sync", () => {
+  const label = "x".repeat(63);
+  const longest = `${"a".repeat(64)}@${label}.${label}.${"z".repeat(61)}`;
+  for (const identifier of ["bob+tag@example.org", "a.b_c-d@sub.example.net", longest]) {
+    expect(isPayerIdentifier(identifier)).toBe(true);
+    expect(payerIdentifierParam(JSON.stringify({ identifier }), true)).toBe(identifier);
+  }
+  for (const identifier of [
+    longest + "z", "a".repeat(65) + "@x.io", `a@${label}x.org`, "..@x.io", "a@-x.io",
+    "a@x-.io", "a@x..io", "a@127.0.0.1", "A@x.io", "a@x.io/path", "a@x.io\n", null,
+  ]) {
+    expect(isPayerIdentifier(identifier)).toBe(false);
+    expect(() => payerIdentifierParam(JSON.stringify({ identifier }), true)).toThrow("Invalid payer identifier");
+  }
+});
 
 describe("client contract against the real server", () => {
   let ctx: Awaited<ReturnType<typeof startServer>>;

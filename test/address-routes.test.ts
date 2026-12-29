@@ -74,6 +74,25 @@ describe("address routes", () => {
     expect((await discover()).body).toEqual(before);
   });
 
+  it("accepts the owner's named handle in any case for publishing and removal", async () => {
+    await register();
+    expect((await publish(inbox, TOKEN, "AlIcE")).status).toBe(200);
+    expect((await discover()).body.contactRequests).toEqual(inbox);
+    expect((await publish(null, "cd".repeat(32), "ALICE")).status).toBe(404);
+    expect((await publish(null, TOKEN, "ALICE")).status).toBe(200);
+    expect((await discover()).body).not.toHaveProperty("contactRequests");
+  });
+
+  it("allows explicit relay ports from 1 through 65535 only", async () => {
+    await register();
+    const withPorts = { ...inbox, relays: ["wss://relay.com:1", "wss://relay.com:65535"] };
+    expect((await publish(withPorts)).status).toBe(200);
+    for (const port of ["65536", "99999", "0", "000"]) {
+      expect((await publish({ ...inbox, relays: [`wss://relay.com:${port}`] })).status, port).toBe(400);
+    }
+    expect((await discover()).body.contactRequests).toEqual(withPorts);
+  });
+
   it("rejects malformed, off-network or excessive public inbox data without changing a published key", async () => {
     await register();
     expect((await publish(inbox)).status).toBe(200);
@@ -272,6 +291,11 @@ describe("PATCH /lnurl/address/:handle (upgrade)", () => {
     expect(res.status).toBe(200);
     expect(res.body.lightningAddress).toBe("upgraded@session.com");
     expect(res.body.handle).toBe("upgraded");
+
+    const unpublish = await req("POST", `${ctx.baseUrl}/lnurl/address/${handle}/contact-requests`, {
+      host: "session.com", bearer: TOKEN, body: { contactRequests: null },
+    });
+    expect(unpublish.status).toBe(404);
 
     const resolved = await req("GET", `${ctx.baseUrl}/.well-known/lnurlp/upgraded`, { host: "session.com" });
     expect(resolved.status).toBe(200);

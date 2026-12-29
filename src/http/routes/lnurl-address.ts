@@ -119,8 +119,9 @@ export function lnurlAddressRoutes({ repos, addressService, registrationLimiter:
     if (!isValidToken(token)) throw new Unauthorized();
     const domain = domainFor(repos, strParam(req.body?.domain) ?? req.get("host"));
     if (!domain?.enabled) throw new NotFound("Unknown or disabled domain");
-    const address = addressService.ownedByHandle(domain, req.params.handle, token);
-    if (!address || address.status !== "active" || isNameless(address) || address.username !== req.params.handle) {
+    const handle = req.params.handle.toLowerCase();
+    const address = addressService.ownedByHandle(domain, handle, token);
+    if (!address || address.status !== "active" || isNameless(address) || address.username !== handle) {
       throw new NotFound("Active named address required");
     }
     const value = req.body?.contactRequests;

@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { requestInvoice } from "../src/payer.js";
 import type { PayRequest } from "../src/types.js";
 import { LnurlError } from "../src/errors.js";
@@ -30,6 +30,18 @@ describe("requestInvoice", () => {
     await requestInvoice(withPayer, { amountSat: 2100 }, fetchImpl);
     await requestInvoice(withPayer, { amountSat: 2100, payerIdentifier }, fetchImpl);
     expect(calls).toEqual([[null, undefined], [JSON.stringify({ identifier: payerIdentifier }), "error"]]);
+  });
+
+  it.each(["source", "callback"])("rejects a malformed %s URL before sharing payer data", async (field) => {
+    const invalid = "invalid url?private=value";
+    const request = field === "source"
+      ? { ...withPayer, source: { ...withPayer.source, url: invalid } }
+      : { ...withPayer, callback: invalid };
+    const fetchImpl = vi.fn();
+    const invoice = requestInvoice(request, { amountSat: 2100, payerIdentifier }, fetchImpl);
+    await expect(invoice).rejects.toBeInstanceOf(LnurlError);
+    await expect(invoice).rejects.toThrow(/^Unsafe callback for sharing payer data$/);
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it("refuses unrequested, unsafe and unsatisfied payer disclosures before the callback", async () => {

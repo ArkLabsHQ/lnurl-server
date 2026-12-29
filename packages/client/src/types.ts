@@ -122,7 +122,7 @@ export interface PayRequest {
 export type RequestInvoiceOptions = {
   /** Optional payer comment, sent when the payRequest allows one. */
   comment?: string;
-  /** LUD-18 return address, disclosed to the receiver's provider at quote time only with explicit consent. */
+  /** Supply only with explicit consent. The receiver's provider gets this LUD-18 address at quote time even if no payment follows. */
   payerIdentifier?: string;
   paymentOption?: string;
 } & (

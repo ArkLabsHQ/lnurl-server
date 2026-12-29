@@ -165,7 +165,7 @@ Constraints enforced per domain:
 
 ### Contact requests and payer identifiers
 
-Owners can opt in by calling `client.setContactRequests({ token, domain, handle, contactRequests })` or posting `{ domain, contactRequests }` to `/lnurl/address/{handle}/contact-requests` with the address owner's bearer token. Use an active username for the handle. Send `null` for `contactRequests` to remove the listing. The authenticated address list exposes the current value for supported names. Older servers omit it.
+Owners can opt in by calling `client.setContactRequests({ token, domain, handle, contactRequests })` or posting `{ domain, contactRequests }` to `/lnurl/address/{handle}/contact-requests` with the address owner's bearer token. Use an active username for the handle. The server matches names case-insensitively and rejects session aliases. Send `null` for `contactRequests` to remove the listing. The authenticated address list exposes the current value for supported names. Older servers omit it.
 
 The public [LUD-16](https://github.com/lnurl/luds/blob/luds/16.md) response for an opted-in name adds these fields alongside the usual payment options.
 
@@ -183,7 +183,7 @@ The public [LUD-16](https://github.com/lnurl/luds/blob/luds/16.md) response for 
 
 `contactRequests` is an optional Arkade extension. Use a dedicated Nostr inbox key and one to five distinct WSS relay origins. Anyone can read the binding. Unpublishing stops discovery but cannot recall copies. The server never delivers requests or authorizes payments. Wallets should pin the key after approval, verify the address again before use and restrict connections to trusted relays. Revocation clears the listing. Nameless and session URLs never advertise it.
 
-For [LUD-18](https://github.com/lnurl/luds/blob/luds/18.md), pass `payerIdentifier` to `requestInvoice` only with the payer's permission. This sends a URL-encoded `payerdata` JSON object with one `identifier` to the callback **before payment**, even if the quote is abandoned. Reverse proxies should omit query strings from logs. The address owner can read it on supported payment history records. Treat it as an unverified return address. It never grants contact permissions. Clients can omit it and pay as usual.
+For [LUD-18](https://github.com/lnurl/luds/blob/luds/18.md), pass `payerIdentifier` to `requestInvoice` only with the payer's permission. This sends a URL-encoded `payerdata` JSON object with one `identifier` to the callback **before payment**, even if the quote is abandoned. Reverse proxies should omit query strings from logs. The address owner can read it on supported payment history records. For token deposits, the server records the address locally and omits it from requests to FixedFloat and the swap provider. Treat it as an unverified return address. It never grants contact permissions. Clients can omit it and pay as usual.
 
 ## Offline receive (opt-in)
 

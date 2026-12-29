@@ -137,7 +137,27 @@ describe("FixedFloat callback", () => {
   it("keeps the payer's comment on the order's settlement", async () => {
     const baseUrl = await start();
     await callback(baseUrl, "amount=10000000&paymentOption=ff-usdtarbitrum&comment=gm");
-    expect(settlements.listRecent(1)[0]!.comment).toBe("gm");
+    const [record] = settlements.listRecent(1);
+    expect(record.comment).toBe("gm");
+    expect(record).not.toHaveProperty("payerIdentifier");
+  });
+
+  it("keeps a shared payer address in owner history and out of the provider, swap and public responses", async () => {
+    const baseUrl = await start({ network: "mutinynet" });
+    const address = repos.addresses.getByDomainAndUsername(repos.domains.getByDomain("domain.com")!.id, "alice")!;
+    repos.addresses.setContactRequests(address.id, {
+      version: 1, network: "mutinynet", pubkey: "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798", relays: ["wss://relay.example.org"],
+    });
+    const identifier = "carol@example.org";
+    const data = encodeURIComponent(JSON.stringify({ identifier }));
+    const res = await callback(baseUrl, `amount=10000000&paymentOption=ff-usdtarbitrum&payerdata=${data}`);
+    expect(res.body.status).toBe("OK");
+    const verify = await get(res.body.verify);
+    expect(verify.status).toBe(200);
+    const external = JSON.stringify([ff.calls, corridor.created, res.body, verify.body]);
+    expect(external).not.toContain(identifier);
+    expect(external).not.toContain(encodeURIComponent(identifier));
+    expect(settlements.listByAddress(address.id, 1)).toMatchObject([{ payerIdentifier: identifier }]);
   });
 
   it("carries no top-level expiresAt; the quote's is the earlier of FixedFloat's and the invoice's less the margin", async () => {

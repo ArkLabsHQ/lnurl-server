@@ -9,8 +9,8 @@ export interface ContactRequests {
 
 function relay(value: unknown): value is string {
   if (typeof value !== "string" || value.length > 200 || !/^wss:\/\/[a-z0-9.-]+(?::\d+)?\/?$/.test(value)) return false;
-  const { hostname } = new URL(value);
-  return hostname.includes(".") && !hostname.endsWith(".") && !/\.\d+$/.test(hostname) &&
+  const { hostname, port } = new URL(value);
+  return port !== "0" && hostname.includes(".") && !hostname.endsWith(".") && !/\.\d+$/.test(hostname) &&
     !hostname.endsWith(".localhost") && !hostname.endsWith(".local");
 }
 
