@@ -3,12 +3,14 @@ import type { Unit, PaymentQuote } from "../quote-provider.js";
 
 /** LNURL-pay first-call response (LUD-06) */
 export interface LnurlPayMetadata {
+  contactRequests?: import("../contact-requests.js").ContactRequests;
   callback: string;
   minSendable: number;
   maxSendable: number;
   metadata: string;
   tag: "payRequest";
   commentAllowed?: number;
+  payerData?: { identifier: { mandatory: false } };
   /** LUD-XX: advertised payment rails. Omitted when only lightning is offered. */
   paymentOptions?: PaymentOption[];
   /** LUD-XX: advertised denomination units. Omitted when no quote provider is configured. */

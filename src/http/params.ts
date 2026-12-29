@@ -8,6 +8,21 @@ import { BadRequest, LnurlError } from "./errors.js";
  *  is never meaningful for our params — take them only when they're a string. */
 export const strParam = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 
+const LIGHTNING_ID = /^(?!\.{1,2}@)[a-z0-9._+-]{1,64}@(?!.*\.[0-9]+$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+export function payerIdentifierParam(raw: unknown, offered: boolean): string | undefined {
+  if (raw === undefined) return undefined;
+  if (!offered) throw new LnurlError("Payer identification is unavailable for this address");
+  // The only allowed field cannot contain a comma. Reject duplicate keys before JSON.parse loses them.
+  if (typeof raw === "string" && raw.length <= 512 && !raw.includes(",")) {
+    try {
+      const { identifier } = JSON.parse(raw);
+      if (typeof identifier === "string" && identifier.length <= 254 && LIGHTNING_ID.test(identifier)) return identifier;
+    } catch { /* Do not echo payer data in a JSON error. */ }
+  }
+  throw new LnurlError("Invalid payer identifier");
+}
+
 /** LUD-12: what every payRequest advertises as `commentAllowed`, and every callback holds a payer to. */
 export const COMMENT_ALLOWED = 140;
 

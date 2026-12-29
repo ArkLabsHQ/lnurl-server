@@ -20,7 +20,7 @@ import { Strikes } from "../../rails/fixedfloat/client.js";
 import type { DerivedDestination } from "../../covenant/destination.js";
 import type { AddressRow, DomainRow, LnurlPayDestinationResponse, LnurlPayMetadata } from "../../types/index.js";
 import { LnurlError } from "../errors.js";
-import { COMMENT_ALLOWED, commentParam, domainFor, msatParam, originOf, strParam } from "../params.js";
+import { COMMENT_ALLOWED, commentParam, domainFor, msatParam, originOf, payerIdentifierParam, strParam } from "../params.js";
 import { buildMetadata, createFixedFloatDestination, createOfflineSwapInvoice, destinationUri, requestSessionInvoice } from "../../services/pay-flow.js";
 import type { ServerContext } from "../server-context.js";
 import { isNameless } from "../../services/addresses.js";
@@ -89,8 +89,12 @@ export function wellKnownRoutes(ctx: ServerContext, repos: Repositories): Router
     const assetCallback = `${assetOriginOf(req, domain)}${callbackPath}/arkade-asset`;
     const { options, units } = withTokenUnits(advertisedRailOptions(railAddress, railCaps, base, assetCallback), quoteProvider?.units() ?? []);
     const advertised = advertisedBounds(railAddress, railCaps, base);
+    const contactRequests = req.params.username && address.contactRequests?.network === railCaps.network
+      ? address.contactRequests : undefined;
+    res.set("Cache-Control", "no-store");
     res.json({
       tag: "payRequest",
+      ...(contactRequests ? { contactRequests, payerData: { identifier: { mandatory: false } } } : {}),
       callback: `${originOf(req, domain)}${callbackPath}`,
       minSendable: advertised.min,
       maxSendable: advertised.max,
@@ -161,7 +165,7 @@ export function wellKnownRoutes(ctx: ServerContext, repos: Repositories): Router
   };
 
   const offlineInvoice = async (req: Request, res: Response, domain: DomainRow, address: AddressRow, amountMsat: number,
-    options: Pick<Parameters<typeof createOfflineSwapInvoice>[0], "receiveAmountMsat" | "paymentQuote" | "quoted" | "comment" | "echoLightningOption"> = {}) => {
+    options: Pick<Parameters<typeof createOfflineSwapInvoice>[0], "receiveAmountMsat" | "paymentQuote" | "quoted" | "comment" | "payerIdentifier" | "echoLightningOption"> = {}) => {
     if (!creator || !address.arkadeAddress || !address.claimPublicKey) throw new LnurlError("Offline receive is unavailable");
     const { railAddress, base } = envelope(domain, address);
     const railCaps = currentRailCaps();
@@ -210,6 +214,8 @@ export function wellKnownRoutes(ctx: ServerContext, repos: Repositories): Router
     // falls through to the BOLT11 flow below; a destination rail (arkade) returns the
     // registered address + a non-`pr` verify record.
     const railCaps = currentRailCaps();
+    const payerIdentifier = payerIdentifierParam(req.query.payerdata,
+      Boolean(req.params.username && address.contactRequests && address.contactRequests.network === railCaps.network));
     const resolved = resolvePaymentOption(paymentOptionId, address, railCaps.fixedFloat?.rails ?? [], railCaps.network);
     if (resolved.kind === "error") throw new LnurlError(resolved.reason);
     // Per-address rail policy: a disabled rail fails loudly instead of serving.
@@ -345,6 +351,7 @@ export function wellKnownRoutes(ctx: ServerContext, repos: Repositories): Router
         ...(derived ? { covenantScript: derived.script } : {}),
         ...(quoted ? { quote: quoted } : {}),
         ...(comment ? { comment } : {}),
+        payerIdentifier,
       });
       // Only the static rail: a covenant destination is watched as a contract.
       if (resolved.paymentOption === "arkade" && !derived) {
@@ -382,7 +389,7 @@ export function wellKnownRoutes(ctx: ServerContext, repos: Repositories): Router
     // The corridor never touches the session, so a sessionless address is served too.
     if (creator && address.arkadeAddress && address.claimPublicKey &&
         (receiveAmountMsat !== undefined || !address.sessionId || !sessions.isActive(address.sessionId))) {
-      await offlineInvoice(req, res, domain, address, amountMsat, { receiveAmountMsat, paymentQuote, quoted, comment, echoLightningOption: Boolean(paymentOptionId) });
+      await offlineInvoice(req, res, domain, address, amountMsat, { receiveAmountMsat, paymentQuote, quoted, comment, payerIdentifier, echoLightningOption: Boolean(paymentOptionId) });
       return;
     }
 
@@ -392,7 +399,7 @@ export function wellKnownRoutes(ctx: ServerContext, repos: Repositories): Router
 
     const interactiveBounds = railBounds("interactive-lightning", railCaps, base);
     res.json(await requestSessionInvoice({
-      sessions, sessionId: address.sessionId, addressId: address.id, amountMsat, comment,
+      sessions, sessionId: address.sessionId, addressId: address.id, amountMsat, comment, payerIdentifier,
       min: interactiveBounds.min, max: interactiveBounds.max, timeoutMs: settings.invoiceTimeoutMs(),
       offlineReason,
       store, baseUrl: settings.baseUrl(), paymentQuote, quoted, echoLightningOption: Boolean(paymentOptionId),

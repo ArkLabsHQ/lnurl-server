@@ -5,7 +5,7 @@ import { bech32 } from "@scure/base";
 import { buildInvoice as buildInvoiceWithHrp } from "./helpers/bolt11.js";
 import { invoiceFactsFromBolt11 } from "../src/bolt11.js";
 import { ArkAddress } from "@arkade-os/sdk";
-import { createServer } from "../src/http/server.js";
+import { createServer, type ServerDeps } from "../src/http/server.js";
 import { openDb, type Db } from "../src/db/connection.js";
 import { runMigrations } from "../src/db/migrations.js";
 import { createRepositories, type Repositories } from "../src/db/repositories/index.js";
@@ -16,6 +16,7 @@ import { encryptToken } from "../src/crypto.js";
 import { deriveSessionId } from "../src/session-token.js";
 import type { OfflineSwapCreator, OfflineSwapParams, OfflineSwapResult } from "../src/services/offline-swaps.js";
 import { RailRefusedError } from "../src/errors.js";
+import { createLnurlClient } from "../packages/client/src/index.js";
 import type { LnurlServiceConfig } from "../src/types/index.js";
 
 const KEY = randomBytes(32);
@@ -69,7 +70,7 @@ class FakeCreator implements OfflineSwapCreator {
   }
 }
 
-function start(repos: Repositories, creator?: OfflineSwapCreator, settlements?: SettlementStore, offlineSwaps?: OfflineSwapStore) {
+function start(repos: Repositories, creator?: OfflineSwapCreator, settlements?: SettlementStore, offlineSwaps?: OfflineSwapStore, network?: ServerDeps["network"]) {
   const server = http.createServer();
   const addressService = new AddressService(repos, KEY);
   return new Promise<{ baseUrl: string; close: () => Promise<void> }>((resolve) => {
@@ -80,7 +81,7 @@ function start(repos: Repositories, creator?: OfflineSwapCreator, settlements?: 
         "request",
         createServer(
           { ...CONFIG, baseUrl },
-          { repos, addressService, settlements, offlineSwapCreator: creator, offlineSwaps },
+          { repos, addressService, settlements, offlineSwapCreator: creator, offlineSwaps, network },
         ),
       );
       resolve({ baseUrl, close: () => new Promise<void>((r) => { server.closeAllConnections(); server.close(() => r()); }) });
@@ -178,6 +179,47 @@ describe("offline receive", () => {
     await req(`${ctx.baseUrl}/.well-known/lnurlp/off/callback?amount=50000&comment=thanks%20for%20lunch`, "GET", "domain.com");
     const res = await req(`${ctx.baseUrl}/lnurl/address/off/payments`, "GET", "domain.com", undefined, TOKEN);
     expect(res.body.payments).toMatchObject([{ paymentHash: hash, comment: "thanks for lunch" }]);
+  });
+
+  it("keeps voluntary payer identifiers separate from comments and out of public responses", async () => {
+    const hash = "ab".repeat(32);
+    repos.addresses.setOfflineReceive(addressId, RECEIVE, CLAIM_PUBKEY);
+    ctx = await start(repos, new FakeCreator(hash), new DbSettlementStore(db, 60_000), new OfflineSwapStore(db, 60_000), "mutinynet");
+    const path = `${ctx.baseUrl}/.well-known/lnurlp/off`;
+    const discover = async () => (await req(path, "GET", "domain.com")).body;
+    expect((await discover()).payerData).toBeUndefined();
+    const enable = (network: string) => repos.addresses.setContactRequests(addressId, {
+      version: 1, network, pubkey: "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798", relays: ["wss://relay.example.org"],
+    });
+    enable("bitcoin");
+    expect((await discover()).payerData).toBeUndefined();
+    enable("mutinynet");
+    expect((await discover()).payerData).toEqual({ identifier: { mandatory: false } });
+    const callback = `${path}/callback?amount=50000&comment=lunch&payerdata=`;
+    const payerIdentifier = "bob+wallet@example.org";
+    const data = (identifier: string) => encodeURIComponent(JSON.stringify({ identifier }));
+    for (const invalid of ["{", "{}", "x".repeat(513), data("..@x.io"), data("bob@example.org/path"), data("bob@127.0.0.1"),
+      data("b".repeat(65) + "@x.io"), data("bob@example.org") + "&payerdata=" + data(payerIdentifier),
+      encodeURIComponent('{"identifier":"a@b.io","identifier":"c@d.io"}'),
+      encodeURIComponent(JSON.stringify({ identifier: payerIdentifier, email: "private@example.org" }))]) {
+      expect((await req(callback + invalid, "GET", "domain.com")).body.status).toBe("ERROR");
+    }
+    for (const rail of ["", "&paymentOption=arkade"]) {
+      const { body } = await req(callback + data(payerIdentifier) + rail, "GET", "domain.com");
+      expect(body.status).not.toBe("ERROR");
+      expect(body).not.toHaveProperty("payerIdentifier");
+    }
+    const verify = await req(`${ctx.baseUrl}/lnurl/verify/${hash}`, "GET", "domain.com");
+    expect(verify.body.status).toBe("OK");
+    expect(verify.body).not.toHaveProperty("payerIdentifier");
+    const owner = createLnurlClient({ baseUrl: ctx.baseUrl });
+    const page = await owner.listPayments(TOKEN, "off", { domain: "domain.com" });
+    expect(page.payments.map((p) => p.kind).sort()).toEqual(["bolt11", "destination"]);
+    for (const payment of page.payments) expect(payment).toMatchObject({ payerIdentifier, comment: "lunch" });
+    repos.addresses.setContactRequests(addressId, null);
+    expect((await req(callback + data(payerIdentifier) + "&paymentOption=arkade", "GET", "domain.com")).body.status).toBe("ERROR");
+    const legacy = await req(`${path}/callback?amount=50000&paymentOption=arkade`, "GET", "domain.com");
+    expect(legacy.body.status).toBe("OK");
   });
 
   it("advertises receiveAmountAllowed only where an offline swap can serve", async () => {

@@ -554,6 +554,7 @@ export const openApiSpec = {
                   claimPublicKey: { type: "string", nullable: true, description: "Bound claim key; null when arkadeAddress is" },
                   boardingAddress: { type: "string", nullable: true, description: "Bound onchain destination; null when none is registered" },
                   paymentMethods: { type: "array", items: { $ref: "#/components/schemas/PaymentMethod" }, description: "Methods registered on this address; empty when none" },
+                  contactRequests: { allOf: [{ $ref: "#/components/schemas/ContactRequests" }], nullable: true },
                   arkadeAssets: { type: "array", items: { $ref: "#/components/schemas/ArkadeAssetId" }, description: "Arkade assets registered on this address. Empty when none." },
                 } }] } },
               },
@@ -657,6 +658,34 @@ export const openApiSpec = {
         },
       },
     },
+    "/lnurl/address/{handle}/contact-requests": {
+      post: {
+        summary: "Publish or remove the public inbox for a named Lightning address",
+        tags: ["LN Address"],
+        security: [{ bearerAuth: [] }],
+        parameters: [{ name: "handle", in: "path", required: true, schema: { type: "string" }, description: "Active username" }],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object", required: ["contactRequests"],
+                properties: {
+                  domain: { type: "string" },
+                  contactRequests: { allOf: [{ $ref: "#/components/schemas/ContactRequests" }], nullable: true, description: "Send null to unpublish" },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "200": { description: "Saved contactRequests object or null, returned under contactRequests" },
+          "400": { description: "Invalid inbox or network" },
+          "401": { description: "Missing or invalid bearer token" },
+          "404": { description: "Unknown, inactive or unowned name" },
+        },
+      },
+    },
     "/lnurl/address/{handle}/arkade": {
       post: {
         summary: "Register Arkade receive identity (offline receive)",
@@ -734,6 +763,7 @@ export const openApiSpec = {
           "A payment the payer denominated in a LUD-XX unit carries `quote: { amount, unit, decimals }` " +
           "(amount in the unit's smallest denomination) beside its `amountMsat`; otherwise `quote` is null. " +
           "`comment` is the payer's LUD-12 comment, on every rail that keeps a record; otherwise null. " +
+          "Optional `payerIdentifier` is a self-reported LUD-18 address, never proof of identity. " +
           "Native Arkade asset receipt rows include `assetId` and `assetAmount` in base units. " +
           "`expiresAt` is the deadline the payer was given, in Unix ms, when the rail states one; otherwise null.",
         tags: ["LN Address"],
@@ -798,6 +828,8 @@ export const openApiSpec = {
                         maxSendable: { type: "number" },
                         metadata: { type: "string" },
                         commentAllowed: { type: "number" },
+                        contactRequests: { $ref: "#/components/schemas/ContactRequests" },
+                        payerData: { type: "object", description: "LUD-18 offer of an optional identifier" },
                         receiveAmountAllowed: { type: "boolean", description: "LUD-XX: the callback takes `receiveAmount`; present only while an offline swap can serve this address" },
                         paymentOptions: {
                           type: "array",
@@ -915,6 +947,7 @@ export const openApiSpec = {
           { name: "username", in: "path", required: true, schema: { type: "string" }, description: "LN address local part" },
           { name: "amount", in: "query", required: true, schema: { type: "number" }, description: "Amount — millisatoshis, or the smallest unit of `unit` when set" },
           { name: "comment", in: "query", required: false, schema: { type: "string" }, description: "Optional payer comment" },
+          { name: "payerdata", in: "query", required: false, schema: { type: "string" }, description: "Optional LUD-18 JSON containing only identifier. Send only when advertised and approved by the payer." },
           { name: "paymentOption", in: "query", required: false, schema: { type: "string" }, description: "LUD-XX: selected rail id (`arkade`, `onchain`, `registered:<type>` for a method the owner registered, or a token option such as `ff-usdtarbitrum`); defaults to lightning" },
           { name: "unit", in: "query", required: false, schema: { type: "string" }, description: "LUD-XX: denomination unit (e.g. `USD`); `amount` becomes that unit's smallest integer. Refused on token options, which quote their own payment, and on registered options, which are never priced here" },
           { name: "receiveUnit", in: "query", required: false, schema: { type: "string" }, description: "LUD-XX: desired receiver unit; the built-in price-feed provider accepts only `msat`" },
@@ -1006,6 +1039,16 @@ export const openApiSpec = {
   },
   components: {
     schemas: {
+      ContactRequests: {
+        type: "object",
+        required: ["version", "network", "pubkey", "relays"],
+        properties: {
+          version: { type: "integer", enum: [1] },
+          network: { type: "string" },
+          pubkey: { type: "string", pattern: "^[0-9a-f]{64}$", description: "Dedicated Nostr request inbox key" },
+          relays: { type: "array", minItems: 1, maxItems: 5, uniqueItems: true, items: { type: "string", format: "uri" } },
+        },
+      },
       OwnedAddress: {
         type: "object",
         description: "A named or nameless address, as returned by register/upgrade/list",

@@ -198,9 +198,9 @@ describe("lnurlActivity", () => {
   });
 
   it("reads the payer's comment off a received row", async () => {
-    const resolver = lnurlActivityResolver(() => [payment({ payoutReference: "abc123", comment: "gm" })]);
+    const resolver = lnurlActivityResolver(() => [payment({ payoutReference: "abc123", comment: "gm", payerIdentifier: "bob@example.org" })]);
     await resolver.prepare?.();
     const [r] = resolver.resolve(tx("abc123"))!;
-    expect(lnurlActivity(asActivity(r!))).toEqual({ direction: "received", address: ADDRESS, rail: "arkade", comment: "gm" });
+    expect(lnurlActivity(asActivity(r!))).toEqual({ direction: "received", address: ADDRESS, rail: "arkade", comment: "gm", payerIdentifier: "bob@example.org" });
   });
 });

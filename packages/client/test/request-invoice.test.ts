@@ -18,6 +18,34 @@ const addressPr: PayRequest = {
 const sessionPr: PayRequest = { ...addressPr, source: { url: "https://x/lnurl/abc", surface: "session" } };
 
 describe("requestInvoice", () => {
+  const withPayer = { ...addressPr, payerData: { identifier: { mandatory: false } } };
+  const payerIdentifier = "bob+wallet@example.org";
+
+  it("only sends the requested identifier when the payer opts in, without following redirects", async () => {
+    const calls: [string | null, RequestRedirect | undefined][] = [];
+    const fetchImpl = async (url: string, init?: RequestInit) => {
+      calls.push([new URL(url).searchParams.get("payerdata"), init?.redirect]);
+      return jsonResponse({ pr: buildInvoice(HASH, 2100), routes: [] });
+    };
+    await requestInvoice(withPayer, { amountSat: 2100 }, fetchImpl);
+    await requestInvoice(withPayer, { amountSat: 2100, payerIdentifier }, fetchImpl);
+    expect(calls).toEqual([[null, undefined], [JSON.stringify({ identifier: payerIdentifier }), "error"]]);
+  });
+
+  it("refuses unrequested, unsafe and unsatisfied payer disclosures before the callback", async () => {
+    const fail = async () => { throw new Error("unexpected request"); };
+    const share = { amountSat: 2100, payerIdentifier };
+    for (const payRequest of [
+      addressPr,
+      { ...withPayer, callback: "https://another.example/callback" },
+      { ...withPayer, callback: "http://arkadeos.com/callback" },
+      { ...withPayer, callback: addressPr.callback + "?payerdata=other" },
+      { ...withPayer, payerData: { ...withPayer.payerData, auth: { mandatory: true } } },
+    ]) await expect(requestInvoice(payRequest, share, fail)).rejects.toBeInstanceOf(LnurlError);
+    await expect(requestInvoice({ ...addressPr, payerData: { identifier: { mandatory: true } } }, { amountSat: 2100 }, fail)).rejects.toBeInstanceOf(LnurlError);
+    await expect(requestInvoice(withPayer, { ...share, payerIdentifier: "bob@example.org/path" }, fail)).rejects.toBeInstanceOf(LnurlError);
+  });
+
   it("converts sats to msats on the query", async () => {
     let seen = "";
     const invoice = buildInvoice(HASH, 2100);

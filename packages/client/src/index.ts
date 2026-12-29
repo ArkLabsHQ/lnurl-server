@@ -23,6 +23,7 @@ import {
   listPayments,
   registerAddress,
   registerArkadeIdentity,
+  setContactRequests,
   revokeAddress,
   upgradeAddress,
 } from "./addresses.js";
@@ -32,6 +33,7 @@ import type { TokenAsset, TokenOption, TokenUnit } from "./token-options.js";
 import type { PaymentSyncStore, PaymentSyncTarget, StoredPayment } from "./sync.js";
 import type {
   AddressListEntry,
+  SetContactRequests,
   DomainCapabilities,
   RegisterAddressRequest,
   RegisterArkadeIdentityRequest,
@@ -42,6 +44,7 @@ import type {
   Bolt11Activity,
   Bolt11Result,
   Bolt11VerifyStatus,
+  ContactRequests,
   DestinationActivity,
   DestinationResult,
   DestinationVerifyStatus,
@@ -162,6 +165,7 @@ export interface LnurlClient {
    * @returns The addresses owned by the token.
    */
   listAddresses(token: string): Promise<AddressListEntry[]>;
+  setContactRequests(req: SetContactRequests): Promise<{ contactRequests: ContactRequests | null }>;
   /**
    * Revokes one address owned by a token. Requires `baseUrl`.
    *
@@ -234,6 +238,7 @@ export function createLnurlClient(opts?: LnurlClientOptions): LnurlClient {
       revokeAddress(needBase("revokeAddress"), token, handle, revokeOpts, fetchImpl),
     registerArkadeIdentity: async (req) =>
       registerArkadeIdentity(needBase("registerArkadeIdentity"), req, fetchImpl),
+    setContactRequests: async (req) => setContactRequests(needBase("setContactRequests"), req, fetchImpl),
     listPayments: async (token, handle, listOpts) =>
       listPayments(needBase("listPayments"), token, handle, listOpts, fetchImpl),
   };
@@ -259,6 +264,7 @@ export {
   pollVerify,
   registerAddress,
   registerArkadeIdentity,
+  setContactRequests,
   requestArkadeAssetPayment,
   requestInvoice,
   resolve,
@@ -284,6 +290,8 @@ export { normalizeTokenQuote, payableTokenUri, requestTokenQuote, tokenOptionAcc
 export type { TokenQuote } from "./token-quotes.js";
 export type {
   AddressListEntry,
+  SetContactRequests,
+  ContactRequests,
   AmountObject,
   Bolt11Activity,
   Bolt11Result,

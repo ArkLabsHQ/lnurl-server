@@ -35,6 +35,7 @@ export interface CreateDomainParams {
 }
 
 export interface AddressRow {
+  contactRequests?: import("../contact-requests.js").ContactRequests | null;
   id: number;
   domainId: number;
   username: string;

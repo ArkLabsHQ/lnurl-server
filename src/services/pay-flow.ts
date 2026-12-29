@@ -51,6 +51,7 @@ export async function requestSessionInvoice(args: {
   addressId?: number;
   amountMsat: number;
   comment: string | undefined;
+  payerIdentifier?: string;
   min: number;
   max: number;
   timeoutMs: number;
@@ -77,7 +78,7 @@ export async function requestSessionInvoice(args: {
     // decoded we can't key a record, so we omit verify but still return the pr.
     const paymentHash = paymentHashFromBolt11(pr);
     const expiresAt = invoiceDeadline(pr);
-    if (paymentHash) store.create({ paymentHash, pr, sessionId, amountMsat, addressId, ...(quoted ? { quote: quoted } : {}), ...(comment ? { comment } : {}), ...(expiresAt === undefined ? {} : { expiresAt }) });
+    if (paymentHash) store.create({ paymentHash, pr, sessionId, amountMsat, addressId, payerIdentifier: args.payerIdentifier, ...(quoted ? { quote: quoted } : {}), ...(comment ? { comment } : {}), ...(expiresAt === undefined ? {} : { expiresAt }) });
     return {
       pr,
       routes: [],
@@ -114,6 +115,7 @@ export async function createOfflineSwapInvoice(args: {
   paymentQuote?: PaymentQuote;
   quoted?: QuotedAmount;
   comment?: string;
+  payerIdentifier?: string;
   /** LUD-XX: echo the explicitly-selected lightning option on the pr response. */
   echoLightningOption?: boolean;
   logger: Logger;
@@ -143,7 +145,7 @@ export async function createOfflineSwapInvoice(args: {
     const expiresAt = swap.invoiceExpiresAt === undefined ? invoiceDeadline(swap.invoice) : swap.invoiceExpiresAt * 1000;
     const accepted = {
       paymentHash: swap.preimageHash, pr: swap.invoice, sessionId: `offline:${addressId}`, preimage: swap.preimage,
-      amountMsat: payerMsat, addressId, ...(quoted ? { quote: quoted } : {}), ...(comment ? { comment } : {}), ...(expiresAt === undefined ? {} : { expiresAt }),
+      amountMsat: payerMsat, addressId, payerIdentifier: args.payerIdentifier, ...(quoted ? { quote: quoted } : {}), ...(comment ? { comment } : {}), ...(expiresAt === undefined ? {} : { expiresAt }),
     };
     // With DB_PATH, OfflineSwapStore is the single atomic persistence boundary:
     // it writes both settlement and restart recovery rows in one transaction.
